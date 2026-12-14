@@ -41,6 +41,30 @@ python3 "$DSH_HOME/skills/samsung-safe-shutdown/scripts/checkpoint.py"
 
 開源源碼副本在工作區 `/root/workspace/dsh-safe-shutdown/`。
 
+## 安全守護插件（`local-self-preserve`）
+
+此手機已安裝 DSH Go 原生插件 `local-self-preserve`（原始碼在開源倉庫的 `plugin/`）。它提供：
+
+- 輸入框上方的 **安全守護** 狀態條（例：`守護中 · 05:24`），點開是「安全守護」面板。
+- 面板裡的「立即存檔」與「10分鐘後關機」。
+- 輸入框上方的 **安全存檔** 與 **完成後關機** 動作。後者只會把收尾指令放進輸入框，仍需你確認送出。
+- 背景守護：預設每 120 秒把 `$DSH_HOME` 的 `sessions`、`checkpoints`、`storages`、`dsh-memento`、`skills` 以原子方式快照到 `$DSH_HOME/self-preserve/snapshots/`；遇到網路位址改變或消失、引擎退出／訊號中斷、外掛卸載時也會嘗試即時快照。可用 `$DSH_HOME/self-preserve/config.json` 調整間隔、保留數與 `extraPaths`。
+- 背景快照是原始狀態保底；**任務交付前仍要用上面的 `checkpoint.py` 寫一份語義檢查點**（summary、todo、resume）。
+
+### 主人命令與定時
+
+在對話可直接說「完成目前工作後存檔並關機」。也註冊了以下斜線命令（任何連上此 Host 的 DSH 客戶端都可用，包含遠端）：
+
+- `/safe-save`：立即建立一次守護快照。
+- `/safe-exit 10m`：延遲後由 agent 完成收尾、寫檢查點，然後按 Home 最小化 DSH Go，不關機。
+- `/safe-shutdown 10m`：延遲後由 agent 完成收尾、寫檢查點、最小化，再從 Samsung 通知欄電源選單關機。
+- `/safe-shutdown daily 23:30`：每天該時間觸發一次關機流程（使用 DSH 的持久排程）。
+- `/safe-status`：查看守護與已排程的安全收尾。
+
+延遲可用 `30s`、`10m`、`1h`、`600`（秒）等格式。命令成功只代表排程已建立；真正執行前仍會先建立並驗證檢查點。若 DSH Go 引擎沒有在運行，或 Android 停止背景服務，排程不會觸發；若畫面被鎖住而無法操作電源選單，agent 應留下電源並回報。
+
+真正設備休眠／鎖屏目前不在既有手機工具的能力範圍內；「收起」是將 DSH Go 最小化到背景，不是關閉螢幕或關機。
+
 ## 一、保存可恢復的檢查點
 
 在下列時機執行：

@@ -1,0 +1,45 @@
+{
+  "name": "local-self-preserve",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "安全守護", "en": "Safety Guardian" },
+    "icon": "power",
+    "contributes": {
+      "composer.actions": [
+        { "id": "save-now", "label": { "zh": "安全存檔", "en": "Safe save" }, "icon": "save" },
+        {
+          "id": "finish-shutdown",
+          "label": { "zh": "完成後關機", "en": "Finish off" },
+          "icon": "power",
+          "effect": {
+            "type": "insert",
+            "text": "請完成目前工作後，依照 samsung-safe-shutdown 技能：寫入並驗證 checkpoint，然後按 Home 最小化 DSH Go，再從 Samsung 通知欄的電源選單按兩次 Power off 關機。"
+          }
+        }
+      ],
+      "composer.strip": [
+        { "id": "guardian-status", "icon": "power", "text": { "zh": "安全守護", "en": "Guarding" }, "panel": "guardian" }
+      ],
+      "panels": [
+        {
+          "id": "guardian",
+          "title": { "zh": "安全守護", "en": "Safety Guardian" },
+          "icon": "power",
+          "placement": ["session.tab", "features"]
+        }
+      ]
+    }
+  }
+}
