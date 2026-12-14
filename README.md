@@ -5,6 +5,8 @@
 
 `dsh-safe-shutdown` 讓 DeepSeek Harness（DSH）在 Samsung 手機上完成遠端或無人值守工作後，先保存可續作的狀態，再安全關機；它也包含一個在 DSH Go 引擎內運行的原生插件 `local-self-preserve`，會自動保護 DSH 的狀態資料。
 
+**Repository:** <https://github.com/Hifffyilys/dsh-safe-shutdown>
+
 本專案以 **MIT License** 開源，見 [`LICENSE`](LICENSE)。
 
 ## 這個專案包含什麼
@@ -26,6 +28,11 @@
 「最小化／收起」只表示用 Home 鍵把 DSH Go 放到背景；目前沒有真正設備鎖屏／休眠的手機工具。關機流程需要在引擎運行、且通知欄／電源選單可操作時完成。
 
 ## 安裝
+
+```sh
+git clone https://github.com/Hifffyilys/dsh-safe-shutdown.git
+cd dsh-safe-shutdown
+```
 
 ### 技能
 
