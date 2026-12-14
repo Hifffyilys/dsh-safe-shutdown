@@ -31,6 +31,12 @@ DSH 的會話日誌會保存對話，但長時間工具操作的「下一步要�
 cp -R dsh-safe-shutdown "$DSH_HOME/skills/samsung-safe-shutdown"
 ```
 
+或從倉庫根目錄執行一鍵安裝（技能＋原生插件；需要 `dsh` 指令）：
+
+```sh
+sh install.sh
+```
+
 ### 安裝插件
 
 插件原始碼在本倉庫的 [`plugin/`](plugin/)。本機已把它複製到 `$DSH_HOME/dsh-go/plugins/local-self-preserve/` 並用 pnpm 連結進 `web` profile。其他 DSH Go 主機：
