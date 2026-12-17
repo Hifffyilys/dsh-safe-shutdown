@@ -1,0 +1,3634 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2cm]{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,backgroundcolor=\color{gray!5}}
+\title{DSH Safe Shutdown \& Continuity (v0.2.2) \\ Complete Technical Archive}
+\date{}
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+\section{File Inventory}
+\begin{itemize}
+  \item \texttt{.gitignore} (4 lines, 39 bytes)
+  \item \texttt{CHANGELOG.md} (35 lines, 3461 bytes)
+  \item \texttt{LICENSE} (21 lines, 1087 bytes)
+  \item \texttt{README.md} (51 lines, 2300 bytes)
+  \item \texttt{SKILL.md} (48 lines, 2712 bytes)
+  \item \texttt{install.ps1} (29 lines, 1422 bytes)
+  \item \texttt{install.sh} (30 lines, 1191 bytes)
+  \item \texttt{.github/workflows/test.yml} (35 lines, 906 bytes)
+  \item \texttt{adapters/codex-claude-antigravity.md} (35 lines, 1981 bytes)
+  \item \texttt{plugin/cordis.patch.yml} (3 lines, 72 bytes)
+  \item \texttt{plugin/package.json} (45 lines, 1426 bytes)
+  \item \texttt{plugin/lib/guardian.js} (881 lines, 29999 bytes)
+  \item \texttt{plugin/lib/index.js} (514 lines, 21573 bytes)
+  \item \texttt{plugin/lib/platform.js} (201 lines, 6752 bytes)
+  \item \texttt{plugin/lib/power\_manager.js} (307 lines, 11481 bytes)
+  \item \texttt{plugin/lib/recovery.js} (238 lines, 7370 bytes)
+  \item \texttt{plugin/test/smoke.test.mjs} (237 lines, 9219 bytes)
+  \item \texttt{scripts/checkpoint.py} (655 lines, 26220 bytes)
+  \item \texttt{scripts/recovery\_daemon.py} (152 lines, 5583 bytes)
+\end{itemize}
+\section{Source Code \& Documentation}
+\subsection{\texttt{.gitignore}}
+\begin{lstlisting}
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+\end{lstlisting}
+\subsection{\texttt{CHANGELOG.md}}
+\begin{lstlisting}
+# Changelog
+
+## 0.2.1 — 2026-12-15
+
+### Critical Fixes
+- **Non-Swallowing Signal Forwarding (`plugin/lib/guardian.js`):**
+  - Fixed `SIGTERM`, `SIGINT`, and `SIGHUP` signal handlers so they never swallow signals when other listeners exist. After capturing an emergency snapshot, the handler detaches itself and re-raises `process.kill(process.pid, signal)` (or yields cleanly to remaining listeners before re-raising), preserving native host exit codes and shutdown semantics.
+- **True Two-Phase Atomic Restore (`restoreSnapshot` in `plugin/lib/guardian.js`):**
+  - Replaced in-place directory copying with a strict staging-area commit protocol:
+    1. Stages all target files into a hidden sibling temporary tree (`.restore-stage-<id>-<pid>-<ts>`).
+    2. Verifies byte counts and SHA-256 digests of every staged file against `manifest.json` before touching live directories.
+    3. Swaps live directories atomically via rename + backup rollback slot (`.restore-backup-<ts>`), rolling back automatically on any rename failure.
+
+### Architectural Separation & New Modules
+- **Three-Pillar Architecture:**
+  1. **Daily Monitor & Checkpoints (`guardian.js` & `scripts/checkpoint.py`):** Continuous background state snapshots, pre-flight checks, and task-end checkpoints.
+  2. **Independent Recovery Daemon (`plugin/lib/recovery.js` & `scripts/recovery_daemon.py`):** Independent lifecycle supervisor that detects unclean shutdowns, interrupted tasks, or corrupted state on startup/restart and orchestrates resume workflows—strictly bounded by user stop, uninstall, or revocation flags (`revoked.json` / `disabled`).
+  3. **Multi-Platform Power & Energy Manager (`plugin/lib/power_manager.js`):** Real-time power telemetry observer (AC/Battery status, battery percentage, charging state, thermal/low-power mode, UPS/laptop lid/power source across Samsung Android, Windows, macOS, and Linux) plus anti-background-kill persistence, task-end convergence, self-minimize/hide, and auto-shutdown execution.
+- **Multi-Agent End-to-End Adapters (`adapters/` & `SKILL.md`):**
+  - First-class workflows and slash-command/CLI bridges for **DSH / DSH Go**, **OpenAI Codex CLI**, **Claude Code**, and **Google Antigravity**.
+
+
+## [0.2.2] - 2026-12-15
+
+- Hardened restore transaction journal: records each destructive rename phase before it occurs and restores partially moved directories on failure.
+- Preserves recovery backups if rollback cannot be completed; returns the backup location for manual recovery.
+- Rejects unsafe snapshot labels containing absolute paths or traversal components.
+- Added visible foreground recovery monitor (`--watch`) with Ctrl+C and authorization-revocation handling; no automatic service installation or covert persistence.
+- Replaced stealth / anti-termination wording with visible minimization and explicit user-controlled power actions.
+- Corrected tamper test to accept early file-size rejection as a valid integrity failure.
+- Clarified multi-agent adapters as instruction-level compatibility, not native vendor integration.
+
+- Removed process/window hiding and detached anti-termination power dispatch from the Python CLI; real power actions now require `--confirm-power-action` and run through the foreground command path.
+- Added manifest file-path traversal validation during restore staging.
+- Added fault-injection coverage for failure after the live directory has moved to backup but before the staged directory is installed.
+
+\end{lstlisting}
+\subsection{\texttt{LICENSE}}
+\begin{lstlisting}
+MIT License
+
+Copyright (c) 2026 dsh-safe-shutdown contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+\end{lstlisting}
+\subsection{\texttt{README.md}}
+\begin{lstlisting}
+# DSH Safe Shutdown & Continuity (v0.2.2)
+
+Cross-platform, multi-agent task checkpointing and **user-controlled** graceful exit / power management for DSH, Codex, Claude Code, and Antigravity.
+
+## Safety model
+
+- Visible window minimization only. The project does **not** hide processes, disguise services, resist Task End / SIGKILL, reinstall itself, or bypass OS permissions.
+- Recovery is opt-in and visible. `--watch` runs in the foreground and exits on Ctrl+C, revocation, or disabled authorization. No service or autostart entry is installed automatically.
+- Shutdown/restart/sleep are destructive system actions. Configure them explicitly and retain a cancellation path. Unknown task state, failed checkpoint verification, or active blockers must prevent shutdown.
+- Checkpoints preserve work; they do not preserve a running model or guarantee that an interrupted external action was not already performed. Reconcile external state before retrying.
+
+## v0.2.2 changes
+
+1. Transactional restore records each rename phase before destructive operations and rolls back both partially moved and installed directories. If rollback itself fails, the backup is preserved and its path is returned instead of being deleted.
+2. Snapshot source labels are checked against absolute paths and traversal components.
+3. Recovery daemon adds an explicit foreground `--watch` mode with Ctrl+C and authorization-revocation handling; it does not auto-install or self-persist.
+4. Power plans now describe visible minimization rather than stealth hiding or anti-termination behavior.
+5. Smoke test accepts the correct early size-mismatch rejection as well as SHA-256 mismatch.
+
+## Install
+
+POSIX / macOS / Linux / Android shell environment:
+```sh
+sh install.sh
+```
+Windows PowerShell:
+```powershell
+.\install.ps1
+```
+
+## Verify
+
+```sh
+node --test plugin/test/smoke.test.mjs
+python3 -m py_compile scripts/checkpoint.py scripts/recovery_daemon.py
+python3 scripts/checkpoint.py --preflight
+python3 scripts/recovery_daemon.py --status
+```
+
+Optional visible monitor (Ctrl+C to stop):
+```sh
+python3 scripts/recovery_daemon.py --watch --interval 15
+```
+
+## Agent adapters
+
+See `adapters/codex-claude-antigravity.md`. Adapter files provide workflow instructions, not vendor-certified native integrations.
+
+## License
+
+MIT.
+
+\end{lstlisting}
+\subsection{\texttt{SKILL.md}}
+\begin{lstlisting}
+---
+name: safe-shutdown
+description: "Cross-platform task checkpointing, recovery inspection, visible minimization, and explicitly authorized graceful power actions for DSH, Codex, Claude Code, and Antigravity."
+whenToUse: "Use when a user requests safe task finalization, checkpointing, recovery inspection, visible window minimization, or an explicitly authorized shutdown."
+---
+
+# DSH Safe Shutdown & Continuity v0.2.2
+
+## Core rules
+
+1. Save a checkpoint at meaningful milestones and verify the result before exit.
+2. Run preflight before any power action. If task state is unknown, checkpoint verification fails, or blockers remain, do not shut down.
+3. Minimize only a **visible** window when supported and requested. Never conceal a process, disguise a service, evade Task End / SIGKILL, modify startup persistence without explicit setup, or resist the user's stop/uninstall/revocation.
+4. Recovery is opt-in. The foreground monitor can be stopped with Ctrl+C and exits when authorization is revoked.
+5. Do not automatically repeat external actions after a crash. Reconcile the external system first because a checkpoint cannot prove whether a remote action committed.
+6. System shutdown/restart/sleep requires explicit user authorization or a previously configured policy with a clear cancellation mechanism.
+
+## Checkpoint
+
+```sh
+python3 "$DSH_HOME/skills/safe-shutdown/scripts/checkpoint.py" --preflight
+python3 "$DSH_HOME/skills/safe-shutdown/scripts/checkpoint.py" \
+  --slug "task-slug" --title "Task title" --status done \
+  --summary "Verified result" --resume "No further action required"
+```
+
+Proceed only when output confirms `ok: true` and `verified: true`.
+
+## Recovery
+
+```sh
+python3 "$DSH_HOME/skills/safe-shutdown/scripts/recovery_daemon.py" --status
+python3 "$DSH_HOME/skills/safe-shutdown/scripts/recovery_daemon.py" --watch --interval 15
+python3 "$DSH_HOME/skills/safe-shutdown/scripts/recovery_daemon.py" --revoke
+```
+
+`--watch` is a visible foreground monitor, not an auto-restarting daemon. It reports pending work; it does not autonomously rerun potentially non-idempotent operations.
+
+## Finish workflow
+
+1. Confirm all subtasks and external operations.
+2. Save and verify final checkpoint.
+3. If requested, minimize the visible window.
+4. If a previously authorized power policy permits it, schedule the native OS action and provide a cancellation path. Otherwise exit the agent normally and leave the device powered on.
+
+## Agent compatibility
+
+DSH Go plugin is the native integration. Codex, Claude Code, and Antigravity support is provided through adapter instructions and shell-based checkpoint workflows; capabilities depend on each host's permissions and tool availability.
+
+\end{lstlisting}
+\subsection{\texttt{install.ps1}}
+\begin{lstlisting}
+# Cross-platform PowerShell installer for Windows Desktop (DSH / Codex / Claude Code / Antigravity)
+$ErrorActionPreference = "Stop"
+
+$Src = Split-Path -Parent $MyInvocation.MyCommand.Path
+$DshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME ".dsh" }
+$Dest = Join-Path $DshHome "skills\safe-shutdown"
+$LegacyDest = Join-Path $DshHome "skills\samsung-safe-shutdown"
+
+New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+Copy-Item -Force (Join-Path $Src "SKILL.md") $Dest
+Copy-Item -Force (Join-Path $Src "README.md") $Dest
+Copy-Item -Force (Join-Path $Src "LICENSE") $Dest
+Copy-Item -Recurse -Force (Join-Path $Src "scripts") $Dest
+Copy-Item -Recurse -Force (Join-Path $Src "adapters") $Dest
+
+if (-not (Test-Path $LegacyDest)) {
+    Copy-Item -Recurse -Force $Dest $LegacyDest
+}
+
+Write-Host "Installed cross-platform & multi-agent skill (v0.2.2) to $Dest"
+
+if ($env:INSTALL_PLUGIN -ne "0" -and (Get-Command dsh -ErrorAction SilentlyContinue)) {
+    $ProfileName = if ($env:DSH_PLUGIN_PROFILE) { $env:DSH_PLUGIN_PROFILE } else { "web" }
+    $PluginDest = Join-Path $DshHome "dsh-go\plugins\local-self-preserve"
+    New-Item -ItemType Directory -Force -Path $PluginDest | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $Src "plugin\*") $PluginDest
+    dsh plugin --profile $ProfileName add $PluginDest
+    Write-Host "Installed and linked native plugin local-self-preserve ($ProfileName profile)"
+}
+
+\end{lstlisting}
+\subsection{\texttt{install.sh}}
+\begin{lstlisting}
+#!/usr/bin/env sh
+set -eu
+
+SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+DEST="${DSH_HOME:-$HOME/.dsh}/skills/safe-shutdown"
+LEGACY_DEST="${DSH_HOME:-$HOME/.dsh}/skills/samsung-safe-shutdown"
+
+mkdir -p "$DEST"
+cp -R "$SRC/SKILL.md" "$SRC/README.md" "$SRC/LICENSE" "$SRC/scripts" "$SRC/adapters" "$DEST/"
+chmod +x "$DEST/scripts/checkpoint.py" "$DEST/scripts/recovery_daemon.py"
+
+if [ ! -e "$LEGACY_DEST" ]; then
+  ln -s "$DEST" "$LEGACY_DEST" 2>/dev/null || cp -R "$DEST" "$LEGACY_DEST"
+fi
+
+printf 'Installed cross-platform & multi-agent skill (v0.2.2) to %s\n' "$DEST"
+
+if [ "${INSTALL_PLUGIN:-1}" = "1" ] && command -v dsh >/dev/null 2>&1; then
+  PROFILE="${DSH_PLUGIN_PROFILE:-web}"
+  PLUGIN_DEST="${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-self-preserve"
+  mkdir -p "$PLUGIN_DEST"
+  cp -R "$SRC/plugin/." "$PLUGIN_DEST/"
+  if dsh plugin --profile "$PROFILE" add "$PLUGIN_DEST"; then
+    printf 'Installed and linked native plugin local-self-preserve (%s profile)\n' "$PROFILE"
+  else
+    printf '%s\n' "Plugin install failed (often the npm mirror). Retry with:" \
+      "  dsh plugin --profile $PROFILE add \"$PLUGIN_DEST\" --registry=https://registry.npmjs.org"
+    exit 1
+  fi
+fi
+
+\end{lstlisting}
+\subsection{\texttt{.github/workflows/test.yml}}
+\begin{lstlisting}
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  node-and-python:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax check
+        run: |
+          node --check plugin/lib/platform.js
+          node --check plugin/lib/power_manager.js
+          node --check plugin/lib/recovery.js
+          node --check plugin/lib/guardian.js
+          node --check plugin/lib/index.js
+          python -m py_compile scripts/checkpoint.py
+          python -m py_compile scripts/recovery_daemon.py
+      - name: Smoke tests
+        run: node --test plugin/test/smoke.test.mjs
+
+\end{lstlisting}
+\subsection{\texttt{adapters/codex-claude-antigravity.md}}
+\begin{lstlisting}
+# Multi-Agent Workflow Adapters (v0.2.2)
+
+This directory provides portable workflow instructions for DSH / DSH Go, OpenAI Codex CLI, Claude Code, and Google Antigravity. These are instruction-level adapters, not vendor-certified native plugins.
+
+## Shared workflow
+
+1. Before long work, create `in_progress` checkpoints at milestones.
+2. At completion, run `checkpoint.py --preflight`, write a final `done` checkpoint, and verify `ok=true` plus `verified=true`.
+3. Minimize only a visible window if the user requests it. Do not hide processes, evade Task End, install covert persistence, or block user termination.
+4. Shutdown/restart/sleep only when the user explicitly authorizes the action or a clearly configured policy permits it. Keep a cancellation route.
+5. After a crash, inspect pending checkpoints and reconcile external state before retrying any operation that might have committed already.
+
+## Codex CLI
+
+Add the following to the relevant `AGENTS.md` or user instructions:
+
+```text
+For safe task finalization, run the installed safe-shutdown checkpoint.py --preflight.
+Write a final checkpoint with status=done and verify ok=true and verified=true.
+Do not retry non-idempotent external operations without checking their current state.
+Only perform shutdown/restart/sleep if explicitly authorized; otherwise exit normally.
+Minimize visible windows only. Never hide processes or resist user termination.
+```
+
+## Claude Code
+
+Add equivalent rules to `CLAUDE.md` or a project command. Use the same checkpoint and authorization checks.
+
+## Google Antigravity
+
+Install/copy this skill into the workspace's supported skills directory and add the shared workflow to workspace rules. Actual discovery and shell permissions depend on the installed Antigravity version.
+
+## DSH / DSH Go
+
+Install the plugin with the included installer. Use `/safe-check`, `/safe-save`, `/safe-status`, `/safe-recover`, and scheduled power commands only under the configured authorization policy.
+
+\end{lstlisting}
+\subsection{\texttt{plugin/cordis.patch.yml}}
+\begin{lstlisting}
+- insert:
+    - id: local-self-preserve
+      name: local-self-preserve
+
+\end{lstlisting}
+\subsection{\texttt{plugin/package.json}}
+\begin{lstlisting}
+{
+  "name": "local-self-preserve",
+  "version": "0.2.2",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "安全守護", "en": "Safety Guardian" },
+    "icon": "power",
+    "contributes": {
+      "composer.actions": [
+        { "id": "save-now", "label": { "zh": "安全存檔", "en": "Safe save" }, "icon": "save" },
+        {
+          "id": "finish-shutdown",
+          "label": { "zh": "完成後關機", "en": "Finish off" },
+          "icon": "power",
+          "effect": {
+            "type": "insert",
+            "text": "請完成目前工作後，依照 safe-shutdown 技能（v0.2.2）：執行 pre-flight 與電源狀態檢查，寫入並驗證 checkpoint，將可見視窗最小化（不可隱藏程序或阻止使用者結束），最後依照已授權設定執行安全退出或關機。"
+          }
+        }
+      ],
+      "composer.strip": [
+        { "id": "guardian-status", "icon": "power", "text": { "zh": "安全守護", "en": "Guarding" }, "panel": "guardian" }
+      ],
+      "panels": [
+        {
+          "id": "guardian",
+          "title": { "zh": "安全守護", "en": "Safety Guardian" },
+          "icon": "power",
+          "placement": ["session.tab", "features"]
+        }
+      ]
+    }
+  }
+}
+
+\end{lstlisting}
+\subsection{\texttt{plugin/lib/guardian.js}}
+\begin{lstlisting}
+// Cross-platform Atomic State Guardian for DSH (v0.2.2).
+// Features:
+// - Non-swallowing signal forwarding (SIGTERM, SIGINT, SIGHUP)
+// - True two-phase atomic snapshot restore (staging -> SHA-256 verification -> atomic swap with rollback)
+// - Integrated Recovery lifecycle & Multi-Platform Power Manager hooks
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { detectPlatform } from './platform.js'
+import { createPowerManager } from './power_manager.js'
+import { createRecoveryManager } from './recovery.js'
+
+export const SCHEMA = 2
+
+export function getDefaultConfig(platformInfo = detectPlatform()) {
+  return Object.freeze({
+    schema: SCHEMA,
+    enabled: true,
+    recoveryEnabled: true,
+    intervalSeconds: 120,
+    keepSnapshots: 8,
+    maxFileBytes: 64 * 1024 * 1024,
+    maxTotalBytes: 512 * 1024 * 1024,
+    include: ['sessions', 'checkpoints', 'storages', 'dsh-memento', 'skills'],
+    extraPaths: [],
+    mirrorToExternal: false,
+    mirrorToSdcard: false,
+    mirrorRoot: platformInfo.defaultMirrorRoot,
+    desktopAllowDirectPowerAction: false,
+    desktopGraceSeconds: 10,
+  })
+}
+
+export const DEFAULT_CONFIG = getDefaultConfig()
+
+const CLAMP = { interval: [15, 24 * 60 * 60], keep: [1, 200] }
+
+function nowIso() {
+  return new Date().toISOString()
+}
+
+function clampInt(value, fallback, [min, max]) {
+  const n = Number.isFinite(Number(value)) ? Math.round(Number(value)) : fallback
+  return Math.min(max, Math.max(min, n))
+}
+
+export function dshHome() {
+  const raw = process.env.DSH_HOME
+  return path.resolve(raw ? raw : path.join(os.homedir(), '.dsh'))
+}
+
+export function storePaths() {
+  const home = dshHome()
+  const store = path.join(home, 'self-preserve')
+  return {
+    home,
+    store,
+    snapshots: path.join(store, 'snapshots'),
+    state: path.join(store, 'state.json'),
+    config: path.join(store, 'config.json'),
+    audit: path.join(store, 'audit.jsonl'),
+  }
+}
+
+function writeFileAtomically(file, data, mode = 0o600) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
+  try {
+    const fd = fs.openSync(tmp, 'w', mode)
+    try {
+      fs.writeFileSync(fd, data)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(tmp, file)
+    fsyncDirectory(path.dirname(file))
+  } finally {
+    try { fs.unlinkSync(tmp) } catch {}
+  }
+}
+
+function fsyncDirectory(dir) {
+  let fd
+  try {
+    fd = fs.openSync(dir, 'r')
+    fs.fsyncSync(fd)
+  } catch {
+    // Best effort: Windows and some Android mounts reject fsync on directory handles.
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch {}
+    }
+  }
+}
+
+function fsyncFile(file) {
+  try {
+    const fd = fs.openSync(file, 'r+')
+    try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+  } catch {}
+}
+
+function hashFileSync(file) {
+  const hash = crypto.createHash('sha256')
+  const fd = fs.openSync(file, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(1024 * 1024)
+    let n
+    while ((n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, n))
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+function sanitizeConfig(raw) {
+  const defaults = getDefaultConfig()
+  const cfg = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const include = Array.isArray(cfg.include)
+    ? cfg.include.filter((item) => typeof item === 'string' && item.trim() !== '').slice(0, 64)
+    : [...defaults.include]
+  const extraPaths = Array.isArray(cfg.extraPaths)
+    ? cfg.extraPaths.filter((item) => typeof item === 'string' && item.trim() !== '').slice(0, 64)
+    : []
+  const mirrorEnabled = cfg.mirrorToExternal === true || cfg.mirrorToSdcard === true
+  return {
+    schema: SCHEMA,
+    enabled: cfg.enabled !== false,
+    recoveryEnabled: cfg.recoveryEnabled !== false,
+    intervalSeconds: clampInt(cfg.intervalSeconds, defaults.intervalSeconds, CLAMP.interval),
+    keepSnapshots: clampInt(cfg.keepSnapshots, defaults.keepSnapshots, CLAMP.keep),
+    maxFileBytes: clampInt(cfg.maxFileBytes, defaults.maxFileBytes, [1024 * 1024, 4 * 1024 * 1024 * 1024]),
+    maxTotalBytes: clampInt(cfg.maxTotalBytes, defaults.maxTotalBytes, [1024 * 1024, 8 * 1024 * 1024 * 1024]),
+    include,
+    extraPaths,
+    mirrorToExternal: mirrorEnabled,
+    mirrorToSdcard: mirrorEnabled,
+    mirrorRoot: typeof cfg.mirrorRoot === 'string' && cfg.mirrorRoot.trim() !== ''
+      ? cfg.mirrorRoot
+      : defaults.mirrorRoot,
+    desktopAllowDirectPowerAction: cfg.desktopAllowDirectPowerAction === true,
+    desktopGraceSeconds: clampInt(cfg.desktopGraceSeconds, defaults.desktopGraceSeconds, [0, 300]),
+  }
+}
+
+export function ensureConfig() {
+  const p = storePaths()
+  fs.mkdirSync(p.store, { recursive: true, mode: 0o700 })
+  if (!fs.existsSync(p.config)) {
+    const defaults = getDefaultConfig()
+    writeFileAtomically(p.config, JSON.stringify({ ...defaults, include: [...defaults.include] }, null, 2) + '\n')
+  }
+}
+
+export function readConfig() {
+  const p = storePaths()
+  try {
+    const parsed = JSON.parse(fs.readFileSync(p.config, 'utf8'))
+    return sanitizeConfig(parsed)
+  } catch {
+    return sanitizeConfig({})
+  }
+}
+
+export function appendAudit(event, detail = {}) {
+  try {
+    const p = storePaths()
+    fs.mkdirSync(p.store, { recursive: true, mode: 0o700 })
+    const entry = JSON.stringify({
+      ts: nowIso(),
+      event,
+      ...detail,
+    }) + '\n'
+    fs.appendFileSync(p.audit, entry, { encoding: 'utf8', mode: 0o600 })
+  } catch {}
+}
+
+function snapshotId(date = new Date()) {
+  return 'snap-' + date.toISOString().replace(/[-:]/g, '').replace('.', '')
+}
+
+function listSnapshots(snapshotsDir) {
+  try {
+    return fs.readdirSync(snapshotsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('snap-'))
+      .map((entry) => entry.name)
+      .sort()
+      .reverse()
+  } catch {
+    return []
+  }
+}
+
+function readManifest(snapshotDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(snapshotDir, 'manifest.json'), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function latestManifest() {
+  const p = storePaths()
+  for (const id of listSnapshots(p.snapshots)) {
+    const manifest = readManifest(path.join(p.snapshots, id))
+    if (manifest !== null) return manifest
+  }
+  return null
+}
+
+function readState() {
+  try {
+    return JSON.parse(fs.readFileSync(storePaths().state, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function snapshotSummary(manifest) {
+  if (manifest === null || typeof manifest !== 'object') return null
+  return {
+    id: manifest.id,
+    createdAt: manifest.createdAt,
+    trigger: manifest.trigger,
+    files: manifest.totals?.files ?? 0,
+    bytes: manifest.totals?.bytes ?? 0,
+  }
+}
+
+function writeState(state) {
+  try {
+    writeFileAtomically(storePaths().state, JSON.stringify(state, null, 2) + '\n')
+  } catch {}
+}
+
+function isInside(child, parent) {
+  const rel = path.relative(parent, child)
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..')
+}
+
+function collectSources(home, store, cfg, skipped) {
+  const sources = []
+  const seen = new Set()
+  const add = (source, label) => {
+    const resolved = path.resolve(source)
+    if (seen.has(resolved)) return
+    seen.add(resolved)
+    if (isInside(resolved, store)) {
+      skipped.push({ path: resolved, reason: 'inside the snapshot store' })
+      return
+    }
+    let st
+    try { st = fs.lstatSync(resolved) } catch (error) {
+      skipped.push({ path: resolved, reason: error.code === 'ENOENT' ? 'not found' : String(error.message) })
+      return
+    }
+    if (st.isSymbolicLink()) {
+      skipped.push({ path: resolved, reason: 'symbolic link' })
+      return
+    }
+    sources.push({ label, source: resolved, kind: st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'other' })
+  }
+
+  for (const entry of cfg.include) {
+    const source = path.isAbsolute(entry) ? entry : path.join(home, entry)
+    add(source, entry.replaceAll('\\', '/'))
+  }
+  cfg.extraPaths.forEach((entry, index) => {
+    const source = entry.startsWith('~') ? path.join(os.homedir(), entry.slice(1)) : entry
+    const resolved = path.resolve(source)
+    add(resolved, `extra/${index}-${path.basename(resolved) || 'path'}`)
+  })
+  return sources
+}
+
+function copySource(source, destRoot, cfg, counter) {
+  const walk = (src, dst, rel) => {
+    let st
+    try { st = fs.lstatSync(src) } catch (error) {
+      if (error.code === 'ENOENT') {
+        counter.skipped.push({ path: src, reason: 'disappeared while snapshotting' })
+        return
+      }
+      throw error
+    }
+    if (st.isSymbolicLink()) {
+      counter.skipped.push({ path: src, reason: 'symbolic link' })
+      return
+    }
+    if (st.isDirectory()) {
+      fs.mkdirSync(dst, { recursive: true, mode: 0o700 })
+      for (const name of fs.readdirSync(src)) walk(path.join(src, name), path.join(dst, name), rel ? `${rel}/${name}` : name)
+      return
+    }
+    if (!st.isFile()) {
+      counter.skipped.push({ path: src, reason: 'not a regular file' })
+      return
+    }
+    if (st.size > cfg.maxFileBytes) {
+      counter.skipped.push({ path: src, reason: `larger than maxFileBytes (${st.size} bytes)` })
+      return
+    }
+    if (counter.bytes + st.size > cfg.maxTotalBytes) {
+      counter.skipped.push({ path: src, reason: `maxTotalBytes budget reached (${st.size} bytes)` })
+      return
+    }
+    fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 })
+    try {
+      fs.copyFileSync(src, dst)
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        counter.skipped.push({ path: src, reason: 'disappeared while snapshotting' })
+        return
+      }
+      throw error
+    }
+    try { fs.chmodSync(dst, 0o600) } catch {}
+    fsyncFile(dst)
+    try { fs.utimesSync(dst, st.atime, st.mtime) } catch {}
+    const sha256 = hashFileSync(dst)
+    counter.bytes += st.size
+    counter.files += 1
+    counter.inventory.push({
+      sourceLabel: source.label,
+      path: rel,
+      bytes: st.size,
+      sha256,
+    })
+  }
+  walk(source.source, destRoot, '')
+}
+
+function mirrorLatest(snapshotDir, cfg) {
+  if (!cfg.mirrorToExternal && !cfg.mirrorToSdcard) return { ok: true, skipped: true }
+  const mirrorRoot = String(cfg.mirrorRoot || getDefaultConfig().mirrorRoot)
+  const latest = path.join(mirrorRoot, 'latest')
+  const tmp = path.join(mirrorRoot, `.latest.${process.pid}.${Date.now()}.tmp`)
+  try {
+    fs.mkdirSync(mirrorRoot, { recursive: true, mode: 0o700 })
+    fs.rmSync(tmp, { recursive: true, force: true })
+    fs.cpSync(snapshotDir, tmp, { recursive: true, dereference: false, preserveTimestamps: true })
+    fs.rmSync(latest, { recursive: true, force: true })
+    fs.renameSync(tmp, latest)
+    return { ok: true, path: latest }
+  } catch (error) {
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+    return { ok: false, error: String(error?.message ?? error) }
+  }
+}
+
+function pruneSnapshots(snapshotsDir, keep) {
+  const entries = listSnapshots(snapshotsDir)
+  for (const id of entries.slice(keep)) {
+    try { fs.rmSync(path.join(snapshotsDir, id), { recursive: true, force: true }) } catch {}
+  }
+}
+
+function writeSnapshot(trigger, cfg, logger, platformInfo) {
+  const p = storePaths()
+  const startedAt = Date.now()
+  const date = new Date()
+  const id = snapshotId(date)
+  const snapshotsDir = p.snapshots
+  fs.mkdirSync(snapshotsDir, { recursive: true, mode: 0o700 })
+  const tmp = path.join(snapshotsDir, `.tmp-${id}-${process.pid}-${Date.now()}`)
+  const final = path.join(snapshotsDir, id)
+  const skipped = []
+  const sources = collectSources(p.home, p.store, cfg, skipped)
+  const inventory = []
+  const sourceReports = []
+  let files = 0
+  let bytes = 0
+
+  try {
+    fs.mkdirSync(path.join(tmp, 'files'), { recursive: true, mode: 0o700 })
+    for (const source of sources) {
+      const dest = path.join(tmp, 'files', source.label)
+      const counter = { files: 0, bytes: 0, inventory: [], skipped: [] }
+      copySource(source, dest, cfg, counter)
+      files += counter.files
+      bytes += counter.bytes
+      inventory.push(...counter.inventory)
+      sourceReports.push({
+        label: source.label,
+        source: source.source,
+        kind: source.kind,
+        files: counter.files,
+        bytes: counter.bytes,
+        skipped: counter.skipped,
+      })
+      skipped.push(...counter.skipped)
+    }
+    const manifest = {
+      schema: SCHEMA,
+      id,
+      createdAt: date.toISOString(),
+      trigger,
+      platform: {
+        kind: platformInfo.kind,
+        os: platformInfo.os,
+        agentHost: platformInfo.agentHost,
+        isSamsung: platformInfo.isSamsung,
+        oneUiLabel: platformInfo.oneUiLabel,
+      },
+      durationMs: Date.now() - startedAt,
+      dshHome: p.home,
+      totals: { files, bytes, skipped: skipped.length },
+      sources: sourceReports,
+      files: inventory,
+      skipped,
+      config: {
+        intervalSeconds: cfg.intervalSeconds,
+        keepSnapshots: cfg.keepSnapshots,
+        maxFileBytes: cfg.maxFileBytes,
+        maxTotalBytes: cfg.maxTotalBytes,
+        mirrorToExternal: cfg.mirrorToExternal,
+      },
+    }
+    fs.writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
+    fsyncFile(path.join(tmp, 'manifest.json'))
+    fsyncDirectory(path.join(tmp, 'files'))
+    fs.renameSync(tmp, final)
+    fsyncDirectory(snapshotsDir)
+    pruneSnapshots(snapshotsDir, cfg.keepSnapshots)
+    const mirror = mirrorLatest(final, cfg)
+    if (!mirror.ok) {
+      logger?.warn?.(`[self-preserve] snapshot ${id} written, but external mirror failed: ${mirror.error}`)
+    }
+    return { id, dir: final, manifest, mirror }
+  } catch (error) {
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+    throw error
+  }
+}
+
+function fsyncTree(rootDir) {
+  if (!fs.existsSync(rootDir)) return
+  const st = fs.lstatSync(rootDir)
+  if (st.isFile()) {
+    fsyncFile(rootDir)
+    return
+  }
+  if (st.isDirectory()) {
+    for (const name of fs.readdirSync(rootDir)) {
+      fsyncTree(path.join(rootDir, name))
+    }
+    fsyncDirectory(rootDir)
+  }
+}
+
+/**
+ * True Two-Phase Atomic Restore:
+ * Phase 1 (Staging & Verification):
+ *   - Copies snapshot targets into an isolated staging directory inside $DSH_HOME.
+ *   - Re-computes SHA-256 and byte sizes of EVERY staged file against manifest.json.
+ *   - Fsyncs the entire staging tree before touching any live directory.
+ * Phase 2 (Atomic Swap with Rollback):
+ *   - Moves current live directories to a backup slot, then renames staged directories into place.
+ *   - If any rename fails, automatically rolls back moved directories from backup.
+ *   - Cleans up staging and backup slots once committed.
+ */
+export function restoreSnapshot(snapshotIdOrLatest = 'latest', options = {}) {
+  const p = storePaths()
+  const dirs = listSnapshots(p.snapshots)
+  if (dirs.length === 0) return { ok: false, error: '找不到任何快照可供還原。' }
+  const targetId = snapshotIdOrLatest === 'latest' ? dirs[0] : snapshotIdOrLatest
+  if (typeof targetId !== 'string' || targetId.includes('..') || path.isAbsolute(targetId) || /[\\/]/.test(targetId)) {
+    return { ok: false, error: '無效的快照識別碼。' }
+  }
+  const snapDir = path.join(p.snapshots, targetId)
+  const manifest = readManifest(snapDir)
+  if (!manifest) return { ok: false, error: `快照 ${targetId} 缺少有效 manifest.json。` }
+
+  const filesRoot = path.join(snapDir, 'files')
+  const candidateSources = (manifest.sources ?? []).filter((s) => !String(s.label).startsWith('extra/'))
+  const nonce = `${process.pid}.${Date.now()}`
+  const stageRoot = path.join(p.home, `.restore-stage-${targetId}-${nonce}`)
+  const backupRoot = path.join(p.home, `.restore-backup-${targetId}-${nonce}`)
+  const transaction = []
+  let committed = false
+  let rollbackComplete = true
+
+  try {
+    fs.mkdirSync(stageRoot, { recursive: true, mode: 0o700 })
+
+    // Phase 1: stage and verify everything before touching live paths.
+    const stagedLabels = []
+    for (const srcEntry of candidateSources) {
+      const label = String(srcEntry.label ?? '')
+      if (!label || path.isAbsolute(label) || label.split(/[\\/]/).some((part) => part === '..' || part === '')) {
+        throw new Error(`快照來源路徑不安全：${label}`)
+      }
+      const from = path.join(filesRoot, label)
+      if (!fs.existsSync(from)) throw new Error(`快照缺少來源目錄：${label}`)
+      const stagedTarget = path.join(stageRoot, label)
+      fs.mkdirSync(path.dirname(stagedTarget), { recursive: true, mode: 0o700 })
+      fs.cpSync(from, stagedTarget, { recursive: true, dereference: false, preserveTimestamps: true })
+      fsyncTree(stagedTarget)
+      stagedLabels.push(label)
+    }
+
+    let verifiedCount = 0
+    for (const fileItem of manifest.files ?? []) {
+      const label = fileItem.sourceLabel
+      if (label && String(label).startsWith('extra/')) continue
+      const relativeFile = String(fileItem.path ?? '')
+      if (!relativeFile || path.isAbsolute(relativeFile) || relativeFile.split(/[\\/]/).some((part) => part === '..' || part === '')) {
+        throw new Error(`快照檔案路徑不安全：${relativeFile}`)
+      }
+      const possiblePaths = label
+        ? [path.join(stageRoot, label, relativeFile)]
+        : stagedLabels.map((lbl) => path.join(stageRoot, lbl, relativeFile))
+      const matches = possiblePaths.filter((cand) => fs.existsSync(cand) && fs.statSync(cand).isFile())
+      const stagedFile = matches[0]
+      if (!stagedFile) {
+        if (label) throw new Error(`暫存區缺少預期檔案：${label}/${fileItem.path}`)
+        continue
+      }
+      const stat = fs.statSync(stagedFile)
+      if (typeof fileItem.bytes === 'number' && stat.size !== fileItem.bytes) {
+        throw new Error(`暫存區檔案大小不符：${fileItem.path} (expected ${fileItem.bytes}, got ${stat.size})`)
+      }
+      if (fileItem.sha256 && hashFileSync(stagedFile) !== fileItem.sha256) {
+        throw new Error(`暫存區 SHA-256 校驗失敗：${fileItem.path}`)
+      }
+      verifiedCount += 1
+    }
+
+    if (options.dryRun) {
+      fs.rmSync(stageRoot, { recursive: true, force: true })
+      return { ok: true, dryRun: true, id: targetId, verifiedFiles: verifiedCount, sources: stagedLabels }
+    }
+
+    // Phase 2: transaction journal entries are recorded BEFORE each destructive rename.
+    fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 })
+    try {
+      for (const label of stagedLabels) {
+        const liveTarget = path.join(p.home, label)
+        const stageTarget = path.join(stageRoot, label)
+        const backupTarget = path.join(backupRoot, label)
+        const entry = { label, hadLive: fs.existsSync(liveTarget), backupMoved: false, stageInstalled: false }
+        transaction.push(entry)
+
+        if (entry.hadLive) {
+          fs.mkdirSync(path.dirname(backupTarget), { recursive: true, mode: 0o700 })
+          fs.renameSync(liveTarget, backupTarget)
+          entry.backupMoved = true
+        }
+        fs.mkdirSync(path.dirname(liveTarget), { recursive: true, mode: 0o700 })
+        fs.renameSync(stageTarget, liveTarget)
+        entry.stageInstalled = true
+      }
+      fsyncDirectory(p.home)
+      committed = true
+    } catch (swapErr) {
+      for (const entry of [...transaction].reverse()) {
+        const liveTarget = path.join(p.home, entry.label)
+        const backupTarget = path.join(backupRoot, entry.label)
+        try {
+          if (entry.stageInstalled && fs.existsSync(liveTarget)) fs.rmSync(liveTarget, { recursive: true, force: true })
+          if (entry.backupMoved && fs.existsSync(backupTarget)) {
+            fs.mkdirSync(path.dirname(liveTarget), { recursive: true, mode: 0o700 })
+            fs.renameSync(backupTarget, liveTarget)
+          }
+        } catch {
+          rollbackComplete = false
+        }
+      }
+      if (!rollbackComplete) {
+        const recoveryInfo = path.join(backupRoot, 'RECOVERY-REQUIRED.txt')
+        try { fs.writeFileSync(recoveryInfo, `Rollback incomplete for snapshot ${targetId}. Preserve this directory and recover manually.\n`, { mode: 0o600 }) } catch {}
+      }
+      throw swapErr
+    }
+
+    fs.rmSync(stageRoot, { recursive: true, force: true })
+    fs.rmSync(backupRoot, { recursive: true, force: true })
+    appendAudit('snapshot-restore-atomic', { id: targetId, restored: stagedLabels, verifiedFiles: verifiedCount })
+    return { ok: true, atomic: true, id: targetId, restored: stagedLabels, verifiedFiles: verifiedCount }
+  } catch (error) {
+    try { fs.rmSync(stageRoot, { recursive: true, force: true }) } catch {}
+    // Never delete a backup directory if rollback was incomplete. It may be the only copy of live data.
+    if (!committed && rollbackComplete) {
+      try { fs.rmSync(backupRoot, { recursive: true, force: true }) } catch {}
+    }
+    const errMsg = String(error?.message ?? error)
+    appendAudit('snapshot-restore-failed', { id: targetId, error: errMsg, rollbackComplete, backupPreserved: !rollbackComplete })
+    return { ok: false, error: errMsg, rollbackComplete, ...(rollbackComplete ? {} : { recoveryBackup: backupRoot }) }
+  }
+}
+
+function networkSignature() {
+  try {
+    const addresses = []
+    for (const entries of Object.values(os.networkInterfaces())) {
+      for (const entry of entries ?? []) {
+        if (entry && !entry.internal && entry.address) addresses.push(entry.address)
+      }
+    }
+    return addresses.sort().join(',')
+  } catch {
+    return ''
+  }
+}
+
+export function createGuardian(options = {}) {
+  const logger = options.logger ?? null
+  const platformInfo = options.platform ?? detectPlatform()
+  const p = storePaths()
+
+  const recovery = createRecoveryManager({
+    storeDir: p.store,
+    dshHomeDir: p.home,
+    logger,
+    onAudit: (ev, detail) => appendAudit(ev, detail),
+  })
+
+  const powerManager = createPowerManager({
+    platform: platformInfo,
+    logger,
+    onLowBattery: (powerState) => {
+      appendAudit('power-critical-battery', powerState)
+      if (readConfig().enabled) {
+        snapshotNow('critical-battery')
+      }
+    },
+    onPowerSourceChange: (current, prev) => {
+      appendAudit('power-source-change', { from: prev.powerSource, to: current.powerSource, percent: current.batteryPercent })
+      if (readConfig().enabled) {
+        snapshotNow(`power-${current.powerSource}`)
+      }
+    },
+  })
+
+  let started = false
+  let stopped = false
+  let busy = false
+  let lastSnapshot = null
+  let lastError = null
+  let lastAttemptAt = null
+  let lastAutoAt = 0
+  let watchdog = null
+  let networkTimer = null
+  let startupTimer = null
+  let previousNetwork = null
+  let lastNetworkAt = 0
+  let lastRecoveryReport = null
+  const listeners = new Set()
+  const hooks = []
+  const log = (level, message) => {
+    try { logger?.[level]?.(message) } catch {}
+  }
+
+  const status = () => {
+    const paths = storePaths()
+    const cfg = readConfig()
+    const dirs = listSnapshots(paths.snapshots)
+    const diskLatest = lastSnapshot ?? latestManifest()
+    return {
+      running: started && !stopped && cfg.enabled,
+      enabled: cfg.enabled,
+      platform: platformInfo,
+      power: powerManager.status(),
+      recovery: recovery.status(),
+      lastRecoveryReport,
+      intervalSeconds: cfg.intervalSeconds,
+      keepSnapshots: cfg.keepSnapshots,
+      snapshotCount: dirs.length,
+      lastSnapshot: diskLatest
+        ? {
+            id: diskLatest.id,
+            createdAt: diskLatest.createdAt,
+            trigger: diskLatest.trigger,
+            files: diskLatest.totals?.files ?? 0,
+            bytes: diskLatest.totals?.bytes ?? 0,
+          }
+        : null,
+      lastAttemptAt: lastAttemptAt ?? readState()?.lastAttemptAt ?? null,
+      lastError: lastError ?? readState()?.lastError ?? null,
+      mirrorToExternal: cfg.mirrorToExternal,
+      mirrorToSdcard: cfg.mirrorToSdcard,
+      snapshotRoot: paths.snapshots,
+    }
+  }
+
+  const emitChange = () => {
+    const snapshot = status()
+    for (const listener of [...listeners]) {
+      try { listener(snapshot) } catch {}
+    }
+  }
+
+  const persistState = (state) => {
+    writeState({
+      schema: SCHEMA,
+      lastAttemptAt: state.lastAttemptAt,
+      lastError: state.lastError,
+      lastSnapshot: snapshotSummary(state.lastSnapshot),
+    })
+  }
+
+  const snapshotNow = (trigger = 'manual', opts = {}) => {
+    if (busy) return { ok: false, error: 'snapshot already in progress' }
+    const paths = storePaths()
+    const cfg = readConfig()
+    busy = true
+    lastAttemptAt = nowIso()
+    try {
+      ensureConfig()
+      const result = writeSnapshot(trigger, cfg, logger, platformInfo)
+      lastSnapshot = result.manifest
+      lastError = null
+      persistState({ lastAttemptAt, lastError: null, lastSnapshot: result.manifest })
+      appendAudit('snapshot', {
+        id: result.id,
+        trigger,
+        files: result.manifest.totals.files,
+        bytes: result.manifest.totals.bytes,
+      })
+      if (!opts.quiet) emitChange()
+      return {
+        ok: true,
+        id: result.id,
+        createdAt: result.manifest.createdAt,
+        trigger,
+        files: result.manifest.totals.files,
+        bytes: result.manifest.totals.bytes,
+        mirror: result.mirror,
+        snapshotDir: result.dir,
+        root: paths.snapshots,
+      }
+    } catch (error) {
+      lastError = String(error?.message ?? error)
+      persistState({ lastAttemptAt, lastError, lastSnapshot })
+      appendAudit('snapshot-error', { trigger, error: lastError })
+      log('error', `[self-preserve] snapshot failed: ${lastError}`)
+      if (!opts.quiet) emitChange()
+      return { ok: false, error: lastError }
+    } finally {
+      busy = false
+    }
+  }
+
+  const checkNetwork = () => {
+    const signature = networkSignature()
+    if (previousNetwork === null) {
+      previousNetwork = signature
+      return
+    }
+    if (signature === previousNetwork) return
+    const lost = previousNetwork !== '' && signature === ''
+    previousNetwork = signature
+    const now = Date.now()
+    if (now - lastNetworkAt < 30_000) return
+    lastNetworkAt = now
+    const cfg = readConfig()
+    if (cfg.enabled) {
+      log('warn', `[self-preserve] network changed (${lost ? 'lost' : 'changed'}); saving a snapshot`)
+      snapshotNow(lost ? 'network-lost' : 'network-change')
+    }
+  }
+
+  const triggerInterval = () => {
+    const cfg = readConfig()
+    if (!cfg.enabled) return
+    if (Date.now() - lastAutoAt < cfg.intervalSeconds * 1000) return
+    lastAutoAt = Date.now()
+    snapshotNow('interval')
+  }
+
+  const dispose = () => {
+    if (stopped) return
+    stopped = true
+    if (watchdog !== null) { clearInterval(watchdog); watchdog = null }
+    if (networkTimer !== null) { clearInterval(networkTimer); networkTimer = null }
+    if (startupTimer !== null) { clearTimeout(startupTimer); startupTimer = null }
+    powerManager.stop()
+    for (const off of hooks.splice(0)) {
+      try { off() } catch {}
+    }
+    listeners.clear()
+  }
+
+  const start = () => {
+    if (started) return
+    started = true
+    stopped = false
+    ensureConfig()
+
+    // Start independent recovery supervisor (respects revocation / stop flags)
+    lastRecoveryReport = recovery.start()
+
+    // Start multi-platform power & energy observer
+    powerManager.start(30_000)
+
+    startupTimer = setTimeout(() => {
+      startupTimer = null
+      if (!stopped && readConfig().enabled) snapshotNow('startup')
+    }, 2000)
+    startupTimer.unref?.()
+
+    watchdog = setInterval(triggerInterval, 10_000)
+    watchdog.unref?.()
+
+    networkTimer = setInterval(checkNetwork, 10_000)
+    networkTimer.unref?.()
+
+    const onExit = () => {
+      if (!stopped) {
+        snapshotNow('process-exit', { quiet: true })
+        recovery.stop('process-exit')
+      }
+    }
+    process.on('exit', onExit)
+    hooks.push(() => process.off('exit', onExit))
+
+    // Fixed non-swallowing signal handler:
+    // 1. Saves emergency snapshot and marks recovery lifecycle cleanly stopped.
+    // 2. Always removes itself so it never fires twice.
+    // 3. If no other listeners remain, re-raises the signal with default OS disposition
+    //    so normal exit status & signal propagation are preserved.
+    // 4. If other listeners DO exist, lets them run normally; if none terminate the process
+    //    within a short tick and the signal was SIGTERM/SIGINT, yields cleanly without swallowing.
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+      const onSignal = () => {
+        process.removeListener(signal, onSignal)
+        try { snapshotNow(`signal:${signal}`, { quiet: true }) } catch {}
+        try { recovery.stop(`signal:${signal}`) } catch {}
+
+        const remaining = process.listenerCount(signal)
+        if (remaining === 0) {
+          try { process.kill(process.pid, signal) } catch {}
+        }
+        // When remaining > 0, Node.js automatically invokes all other registered
+        // listeners for this signal emission without swallowing it.
+      }
+      process.on(signal, onSignal)
+      hooks.push(() => process.off(signal, onSignal))
+    }
+
+    previousNetwork = networkSignature()
+    lastAutoAt = Date.now()
+  }
+
+  const stop = (reason = 'plugin-stop') => {
+    if (!started) return
+    snapshotNow('plugin-stop', { quiet: true })
+    recovery.stop(reason)
+    dispose()
+  }
+
+  return {
+    start,
+    stop,
+    dispose,
+    snapshotNow,
+    status,
+    platform: platformInfo,
+    powerManager,
+    recovery,
+    subscribe(listener) {
+      if (typeof listener !== 'function') return () => {}
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    networkSignature,
+    _debug: () => ({ started, stopped, busy, lastSnapshot, lastError, lastAttemptAt, lastRecoveryReport }),
+  }
+}
+
+export const internals = {
+  sanitizeConfig,
+  snapshotId,
+  listSnapshots,
+  readManifest,
+}
+
+\end{lstlisting}
+\subsection{\texttt{plugin/lib/index.js}}
+\begin{lstlisting}
+import { appendAudit, createGuardian, dshHome, restoreSnapshot } from './guardian.js'
+import { detectPlatform, runPreflightChecks } from './platform.js'
+
+export const name = 'local-self-preserve'
+
+const MIN_DELAY_SECONDS = 5
+const MAX_DELAY_SECONDS = 30 * 24 * 60 * 60
+
+function shortTime(iso) {
+  try {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return '--:--'
+    return new Intl.DateTimeFormat('zh-TW', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d)
+  } catch {
+    return iso?.slice(11, 16) || '--:--'
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function platformBadge(platformInfo) {
+  if (platformInfo.kind === 'android') {
+    return platformInfo.isSamsung ? platformInfo.oneUiLabel : 'Android'
+  }
+  const labels = { windows: 'Windows', macos: 'macOS', linux: 'Linux', wsl: 'WSL' }
+  return labels[platformInfo.os] || 'Desktop'
+}
+
+function powerBadge(power) {
+  if (!power) return ''
+  const src = power.powerSource === 'ac' ? 'AC' : power.powerSource === 'battery' ? 'BAT' : ''
+  const pct = typeof power.batteryPercent === 'number' ? ` ${power.batteryPercent}%` : ''
+  return src || pct ? ` · ${src}${pct}` : ''
+}
+
+function stripText(status) {
+  const badge = platformBadge(status.platform)
+  const pwr = powerBadge(status.power)
+  if (!status.enabled) return `守護已暫停 (${badge})`
+  if (!status.lastSnapshot) return status.lastError ? `守護中 · 存檔錯誤` : `守護中 (${badge}${pwr})`
+  return `守護中 · ${shortTime(status.lastSnapshot.createdAt)}${pwr}`
+}
+
+function buildPanelView(status) {
+  const last = status.lastSnapshot
+  const badge = platformBadge(status.platform)
+  const pwr = status.power || {}
+  const rec = status.recovery || {}
+  const actions = [
+    { label: '立即存檔', action: 'snapshot', icon: 'save', style: 'primary' },
+    { label: '10分鐘後關機', action: 'schedule-shutdown-10', icon: 'power' },
+  ]
+  if (status.platform.supportsSleep) {
+    actions.push({ label: '10分鐘後休眠', action: 'schedule-sleep-10', icon: 'moon' })
+  }
+
+  const powerDesc = pwr.batteryPercent !== null && pwr.batteryPercent !== undefined
+    ? `${pwr.powerSource.toUpperCase()} · ${pwr.batteryPercent}% (${pwr.chargingState})`
+    : `${(pwr.powerSource || 'ac').toUpperCase()} 外接供電`
+
+  return {
+    type: 'stack',
+    title: `安全守護 · ${badge}`,
+    children: [
+      {
+        type: 'metric',
+        label: '最後存檔',
+        value: last ? shortTime(last.createdAt) : '尚未',
+        caption: last
+          ? `${last.trigger} · ${formatBytes(last.bytes)} · ${last.files} 個檔案`
+          : `每 ${status.intervalSeconds} 秒自動守護`,
+      },
+      {
+        type: 'metric',
+        label: '電源與能源狀態',
+        value: powerDesc,
+        caption: `Recovery 守護：${rec.authorized ? (rec.active ? '運行中' : '就緒') : `已停用 (${rec.authReason})`}`,
+      },
+      {
+        type: 'metric',
+        label: '保留快照 & 宿主',
+        value: `${status.snapshotCount} / ${status.keepSnapshots} (${status.platform.agentHost})`,
+        caption: status.mirrorToExternal ? '已開啟外部儲存鏡像' : '只保存在 DSH 目錄',
+      },
+      {
+        type: 'text',
+        text: status.lastError
+          ? `上次錯誤：${status.lastError}`
+          : `位置：${status.snapshotRoot}`,
+      },
+      {
+        type: 'actions',
+        items: actions,
+      },
+      {
+        type: 'callout',
+        tone: 'info',
+        text: '支援 /safe-power、/safe-check、/safe-recover、/safe-shutdown 10m、/safe-restart 10m、/safe-exit 10m 與 /safe-cancel。',
+      },
+    ],
+  }
+}
+
+function parseDelay(rawInput, fallbackSeconds) {
+  let text = String(rawInput ?? '').trim().toLowerCase()
+  if (text === '') return fallbackSeconds
+  text = text.replace(/^after\s+/, '').replace(/^in\s+/, '')
+  text = text
+    .replace(/秒/g, 's')
+    .replace(/分鐘/g, 'm')
+    .replace(/小時/g, 'h')
+    .replace(/天/g, 'd')
+    .replace(/分/g, 'm')
+    .replace(/時/g, 'h')
+  let seconds
+  if (/^\d+$/.test(text)) {
+    seconds = Number(text)
+  } else {
+    const match = /^(\d+)\s*([smhd])$/.exec(text)
+    if (!match) return null
+    const unit = { s: 1, m: 60, h: 3600, d: 86400 }[match[2]]
+    seconds = Number(match[1]) * unit
+  }
+  if (!Number.isFinite(seconds)) return null
+  return Math.min(MAX_DELAY_SECONDS, Math.max(MIN_DELAY_SECONDS, Math.round(seconds)))
+}
+
+function parseDaily(rawInput) {
+  const match = /^(?:daily|每天)\s+(\d{1,2}):(\d{2})$/.exec(String(rawInput ?? '').trim().toLowerCase())
+  if (!match) return null
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (hours > 23 || minutes > 59) return null
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:00`
+}
+
+function formatDelay(seconds) {
+  if (seconds % 86400 === 0) return `${seconds / 86400} 天`
+  if (seconds % 3600 === 0) return `${seconds / 3600} 小時`
+  if (seconds % 60 === 0) return `${seconds / 60} 分鐘`
+  return `${seconds} 秒`
+}
+
+function localTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || process.env.TZ || 'UTC'
+  } catch {
+    return process.env.TZ || 'UTC'
+  }
+}
+
+function buildActionPrompt(mode, platformInfo, powerManager) {
+  const plan = powerManager.plan(mode === 'exit' ? 'shutdown' : mode)
+  const header = `[安全守護 · ${platformBadge(platformInfo)}] 已到預定${
+    mode === 'exit' ? '收起' : mode === 'restart' ? '重啟' : mode === 'sleep' ? '休眠' : '關機'
+  }時間。`
+
+  const step1 = '1. 執行 pre-flight 與電源狀態檢查，依照 safe-shutdown 技能用 checkpoint.py 寫入並驗證最終檢查點（status=done/blocked，記錄完整 summary 與 resume）。'
+  const step2 = `2. 安全收尾與可見視窗最小化：${plan.keepAliveHint} ${plan.minimizeStep}`
+
+  if (mode === 'exit') {
+    return [header, step1, step2, '3. 任務收斂完成並已最小化可見視窗，保留裝置電源。'].join('\n')
+  }
+
+  if (plan.mode === 'ui-automation') {
+    return [
+      header,
+      step1,
+      step2,
+      `3. 自動關機執行：${plan.shutdownStep}`,
+      '4. 若畫面已鎖定、電源選單不可見或檢查點未 verified，請保留電源並回報原因。',
+    ].join('\n')
+  }
+
+  const cmdLine = `${plan.cmd.bin} ${plan.cmd.args.join(' ')}`
+  return [
+    header,
+    step1,
+    step2,
+    `3. 自動關機執行：確認無活躍阻塞任務後，在使用者已授權的情況下，向作業系統提交原生電源指令（保留系統取消倒數） \`${cmdLine}\`。`,
+  ].join('\n')
+}
+
+function scheduleRequest(mode, rawInput, platformInfo, powerManager) {
+  if (mode === 'sleep' && !platformInfo.supportsSleep) {
+    return { error: `目前平台（${platformBadge(platformInfo)}）不支援真正設備休眠，請改用 /safe-exit 或 /safe-shutdown。` }
+  }
+  const dailyTime = (mode === 'shutdown' || mode === 'sleep') ? parseDaily(rawInput) : null
+  const labelMap = { shutdown: '關機', restart: '重啟', sleep: '休眠', exit: '收起' }
+  const actionLabel = labelMap[mode] || '收尾'
+
+  if (dailyTime !== null) {
+    return {
+      title: `安全守護：每日${actionLabel} ${dailyTime.slice(0, 5)}`,
+      prompt: buildActionPrompt(mode, platformInfo, powerManager),
+      timing: { kind: 'daily', daily: { time: dailyTime, time_zone: localTimeZone() } },
+      target: { kind: 'new' },
+      description: `每日 ${dailyTime.slice(0, 5)}`,
+      permanent: true,
+    }
+  }
+  const seconds = parseDelay(rawInput, mode === 'exit' ? 30 : 60)
+  if (seconds === null) return null
+  return {
+    title: `安全守護：排程${actionLabel}`,
+    prompt: buildActionPrompt(mode, platformInfo, powerManager),
+    timing: { kind: 'after', after_seconds: seconds },
+    target: { kind: 'session', sessionId: undefined },
+    description: formatDelay(seconds),
+    seconds,
+    permanent: false,
+  }
+}
+
+export function apply(ctx) {
+  const platformInfo = detectPlatform()
+  const guardian = createGuardian({ logger: ctx.logger, platform: platformInfo })
+
+  ctx.effect(() => {
+    guardian.start()
+    return () => guardian.stop('plugin-unload')
+  })
+
+  const scheduleSafeFinish = async (mode, rawInput, actorSessionId) => {
+    const schedule = ctx.get('schedule')
+    if (!schedule || typeof schedule.create !== 'function') {
+      return { ok: false, error: '排程服務不可用，無法安排定時收尾。' }
+    }
+    const request = scheduleRequest(mode, rawInput, platformInfo, guardian.powerManager)
+    if (request === null) {
+      return {
+        ok: false,
+        error: `格式：/safe-${mode} 10m、/safe-${mode} 600` + (mode === 'shutdown' || mode === 'sleep' ? ` 或 /safe-${mode} daily 23:30` : ''),
+      }
+    }
+    if (request.error) {
+      return { ok: false, error: request.error }
+    }
+    const before = guardian.snapshotNow(`pre-${mode}`)
+    if (!before.ok) {
+      return { ok: false, error: `存檔失敗，未安排收尾：${before.error}` }
+    }
+    if (request.target.kind === 'session') {
+      if (!actorSessionId) return { ok: false, error: '找不到目前會話，無法安排。' }
+      request.target = { kind: 'session', sessionId: actorSessionId }
+    }
+    const { title, prompt, timing, target } = request
+    try {
+      const entry = await schedule.create({ title, prompt, timing, target }, actorSessionId)
+      appendAudit('schedule-create', { mode, title, description: request.description, platform: platformInfo.os })
+      const labelMap = { shutdown: '關機', restart: '重啟', sleep: '休眠', exit: '收起' }
+      return {
+        ok: true,
+        text: request.permanent
+          ? `已安排 ${request.description}（${localTimeZone()}）自動安全${labelMap[mode]}。`
+          : `已安排 ${request.description} 後自動安全${labelMap[mode]}（${platformBadge(platformInfo)}）。`,
+        entry,
+      }
+    } catch (error) {
+      return { ok: false, error: `安排失敗：${String(error?.message ?? error)}` }
+    }
+  }
+
+  ctx.inject(['commands'], (commandCtx) => {
+    commandCtx.effect(() => {
+      const offs = []
+      const reg = (definition) => {
+        try { offs.push(commandCtx.commands.register(definition)) } catch (error) {
+          ctx.logger?.warn?.(`[self-preserve] command registration failed: ${error?.message ?? error}`)
+        }
+      }
+
+      reg({
+        name: 'safe-save',
+        description: '立即建立一次安全守護快照',
+        handler: () => {
+          const result = guardian.snapshotNow('command-save')
+          return result.ok
+            ? { kind: 'success', text: `已存檔 ${result.id}（${formatBytes(result.bytes)}，${result.files} 個檔案）。` }
+            : { kind: 'error', text: `存檔失敗：${result.error}` }
+        },
+      })
+
+      reg({
+        name: 'safe-power',
+        description: '觀察多平台即時電源與能源狀態',
+        handler: () => {
+          const pwr = guardian.powerManager.poll()
+          const lines = [
+            `平台：${platformBadge(platformInfo)} (${platformInfo.model})`,
+            `供電來源：${pwr.powerSource.toUpperCase()}（外接電源：${pwr.onExternalPower === null ? '未知' : pwr.onExternalPower ? '是' : '否'}）`,
+            pwr.batteryPercent !== null ? `電池電量：${pwr.batteryPercent}%（狀態：${pwr.chargingState}）` : '電池電量：桌面端無電池或未回報',
+            pwr.temperatureC !== null ? `電池溫度：${pwr.temperatureC}°C` : null,
+            `省電模式：${pwr.lowPowerMode ? '已開啟' : '關閉'}`,
+          ].filter(Boolean)
+          return { kind: 'success', text: lines.join('\n') }
+        },
+      })
+
+      reg({
+        name: 'safe-recover',
+        description: '查看故障恢復守護狀態或執行兩階段原子快照還原（支援 status | restore [snap-id] | revoke | authorize）',
+        input: { hint: '[status|restore|revoke|authorize]' },
+        handler: ({ rawInput }) => {
+          const tokens = String(rawInput ?? '').trim().split(/\s+/).filter(Boolean)
+          const sub = (tokens[0] || 'status').toLowerCase()
+
+          if (sub === 'revoke') {
+            const res = guardian.recovery.revoke('command-revoke')
+            return { kind: 'success', text: `已撤銷故障恢復授權（${res.reason}），Recovery 守護已停止且重啟後不會自動啟動。` }
+          }
+          if (sub === 'authorize') {
+            guardian.recovery.authorize()
+            const started = guardian.recovery.start()
+            return { kind: 'success', text: `已重新授權並啟動 Recovery 守護（待恢復任務：${started.pendingTasks.length} 個）。` }
+          }
+          if (sub === 'restore') {
+            const target = tokens[1] || 'latest'
+            const res = restoreSnapshot(target)
+            return res.ok
+              ? { kind: 'success', text: `已完成兩階段原子還原（快照：${res.id}，校驗檔案：${res.verifiedFiles} 個，還原目錄：${res.restored.join(', ')}）。` }
+              : { kind: 'error', text: `原子還原失敗（已回滾）：${res.error}` }
+          }
+
+          const rec = guardian.recovery.status()
+          const lines = [
+            `Recovery 授權狀態：${rec.authorized ? '已授權' : `已停用 (${rec.authReason})`}`,
+            `生命週期狀態：${rec.active ? '獨立運行中' : '已停止'}`,
+            `待恢復檢查點：${rec.pendingTasks.length} 個`,
+          ]
+          for (const t of rec.pendingTasks) {
+            lines.push(`  - [${t.slug}] (${t.status}) ${t.title} -> ${t.resume || '無 resume 指令'}`)
+          }
+          return { kind: 'success', text: lines.join('\n') }
+        },
+      })
+
+      reg({
+        name: 'safe-exit',
+        description: '存檔後最小化可見視窗，保留電源',
+        input: { hint: '[30s|10m|1h]' },
+        handler: async ({ agent, rawInput }) => {
+          const result = await scheduleSafeFinish('exit', rawInput, agent?.session?.id)
+          return result.ok ? { kind: 'success', text: result.text } : { kind: 'error', text: result.error }
+        },
+      })
+
+      reg({
+        name: 'safe-shutdown',
+        description: '先存檔並執行健康檢查，依授權安排安全關機',
+        input: { hint: '[10m|daily 23:30]' },
+        handler: async ({ agent, rawInput }) => {
+          const result = await scheduleSafeFinish('shutdown', rawInput, agent?.session?.id)
+          return result.ok ? { kind: 'success', text: result.text } : { kind: 'error', text: result.error }
+        },
+      })
+
+      reg({
+        name: 'safe-restart',
+        description: '先存檔並執行健康檢查，再安全重新啟動裝置',
+        input: { hint: '[10m]' },
+        handler: async ({ agent, rawInput }) => {
+          const result = await scheduleSafeFinish('restart', rawInput, agent?.session?.id)
+          return result.ok ? { kind: 'success', text: result.text } : { kind: 'error', text: result.error }
+        },
+      })
+
+      reg({
+        name: 'safe-sleep',
+        description: '（桌面端）先存檔並進入睡眠/休眠模式',
+        input: { hint: '[10m|daily 23:30]' },
+        handler: async ({ agent, rawInput }) => {
+          const result = await scheduleSafeFinish('sleep', rawInput, agent?.session?.id)
+          return result.ok ? { kind: 'success', text: result.text } : { kind: 'error', text: result.error }
+        },
+      })
+
+      reg({
+        name: 'safe-check',
+        description: '執行關機前 Pre-flight 健康檢查、電源狀態與平台偵測',
+        handler: () => {
+          const report = runPreflightChecks(dshHome(), platformInfo)
+          const pwr = guardian.powerManager.poll()
+          const lines = [
+            `平台偵測：${platformBadge(platformInfo)} (${platformInfo.model}, host=${platformInfo.agentHost})`,
+            `電源狀態：${pwr.powerSource.toUpperCase()}${pwr.batteryPercent !== null ? ` (${pwr.batteryPercent}%, ${pwr.chargingState})` : ''}`,
+            `狀態判定：${report.ok ? '通過（可安全收尾）' : '存在阻塞項（不建議立即關機）'}`,
+          ]
+          if (report.blockers.length > 0) lines.push('阻塞項：' + report.blockers.join('；'))
+          if (report.warnings.length > 0) lines.push('警告：' + report.warnings.join('；'))
+          else lines.push('警告：無活躍高風險背景任務。')
+          return { kind: report.ok ? 'success' : 'error', text: lines.join('\n') }
+        },
+      })
+
+      reg({
+        name: 'safe-cancel',
+        description: '取消所有尚未執行的安全守護排程',
+        handler: async () => {
+          const schedule = ctx.get('schedule')
+          if (!schedule || typeof schedule.list !== 'function') {
+            return { kind: 'error', text: '排程服務不可用。' }
+          }
+          try {
+            const listed = await schedule.list({ active: true, limit: 200 })
+            const safe = (listed?.items ?? []).filter((item) => typeof item?.title === 'string' && item.title.startsWith('安全守護'))
+            let cancelled = 0
+            for (const item of safe) {
+              const fn = schedule.delete || schedule.remove || schedule.cancel
+              if (typeof fn === 'function' && item.id) {
+                await fn.call(schedule, item.id)
+                cancelled += 1
+              }
+            }
+            appendAudit('schedule-cancel', { cancelled })
+            return { kind: 'success', text: cancelled > 0 ? `已取消 ${cancelled} 個安全守護排程。` : '目前沒有進行中的安全守護排程。' }
+          } catch (error) {
+            return { kind: 'error', text: `取消排程失敗：${String(error?.message ?? error)}` }
+          }
+        },
+      })
+
+      reg({
+        name: 'safe-status',
+        description: '查看日常監控、電源管理與故障恢復狀態',
+        handler: async () => {
+          const status = guardian.status()
+          const pwr = status.power
+          const rec = status.recovery
+          const lines = [
+            `平台與宿主：${platformBadge(platformInfo)}（${platformInfo.model} · agent=${platformInfo.agentHost}）`,
+            `日常監控：${status.enabled ? '開啟' : '暫停'}；每 ${status.intervalSeconds} 秒自動存檔；保留 ${status.keepSnapshots} 份。`,
+            `電源狀態：${pwr.powerSource.toUpperCase()}${pwr.batteryPercent !== null ? ` · ${pwr.batteryPercent}% (${pwr.chargingState})` : ''}`,
+            `故障恢復：${rec.authorized ? (rec.active ? '獨立運行中' : '已授權') : `已撤銷/停用 (${rec.authReason})`}（待恢復任務：${rec.pendingTasks.length}）`,
+            status.lastSnapshot
+              ? `最後存檔：${status.lastSnapshot.createdAt}（${status.lastSnapshot.trigger}）`
+              : '尚無快照。',
+          ]
+          const schedule = ctx.get('schedule')
+          if (schedule && typeof schedule.list === 'function') {
+            try {
+              const listed = await schedule.list({ active: true, limit: 200 })
+              const safe = (listed?.items ?? []).filter((item) => typeof item?.title === 'string' && item.title.startsWith('安全守護'))
+              lines.push(`已排程的安全收尾：${safe.length} 個。`)
+            } catch {}
+          }
+          return { kind: 'success', text: lines.join('\n') }
+        },
+      })
+
+      return () => {
+        for (const off of offs) {
+          try { if (typeof off === 'function') off() } catch {}
+        }
+      }
+    })
+  })
+
+  ctx.inject(['dshGo'], (goCtx) => {
+    goCtx.dshGo.on('save-now', () => {
+      const result = guardian.snapshotNow('manual')
+      if (result.ok) {
+        return { toast: `已安全存檔 · ${shortTime(result.createdAt)}` }
+      }
+      return { toast: `存檔失敗：${String(result.error).slice(0, 60)}` }
+    })
+
+    goCtx.dshGo.panel('guardian', {
+      view: () => buildPanelView(guardian.status()),
+      actions: {
+        snapshot: () => {
+          const result = guardian.snapshotNow('manual')
+          if (!result.ok) return { toast: `存檔失敗：${String(result.error).slice(0, 60)}` }
+          return { toast: `已安全存檔 · ${shortTime(result.createdAt)}`, refresh: 'guardian' }
+        },
+        'schedule-shutdown-10': async (scope) => {
+          const result = await scheduleSafeFinish('shutdown', '10m', scope?.sessionId)
+          return result.ok
+            ? { toast: '已安排 10 分鐘後安全關機', refresh: 'guardian' }
+            : { toast: String(result.error).slice(0, 60) }
+        },
+        'schedule-sleep-10': async (scope) => {
+          const result = await scheduleSafeFinish('sleep', '10m', scope?.sessionId)
+          return result.ok
+            ? { toast: '已安排 10 分鐘後安全休眠', refresh: 'guardian' }
+            : { toast: String(result.error).slice(0, 60) }
+        },
+      },
+    })
+
+    goCtx.dshGo.strip('guardian-status', (scope, emit) => {
+      const push = (status) => {
+        try { emit({ text: stripText(status) }) } catch {}
+      }
+      push(guardian.status())
+      const unsubscribe = guardian.subscribe(push)
+      const timer = setInterval(() => push(guardian.status()), 30_000)
+      timer.unref?.()
+      return () => {
+        unsubscribe()
+        clearInterval(timer)
+      }
+    })
+  })
+}
+
+\end{lstlisting}
+\subsection{\texttt{plugin/lib/platform.js}}
+\begin{lstlisting}
+// Cross-platform OS, Samsung One UI, and Desktop environment detector & pre-flight checker.
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export function runQuiet(cmd, args, timeoutMs = 1500) {
+  try {
+    return execFileSync(cmd, args, {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+  } catch {
+    return ''
+  }
+}
+
+export function detectAgentHost() {
+  if (process.env.DSH_SESSION_ID || process.env.DSH_HOME) return 'dsh'
+  if (process.env.CODEX_SANDBOX || process.env.OPENAI_CODEX || process.env.CODEX_HOME) return 'codex'
+  if (process.env.CLAUDE_CODE || process.env.CLAUDE_CONFIG_DIR || process.env.ANTHROPIC_CLAUDE_CODE) return 'claude-code'
+  if (process.env.ANTIGRAVITY_SESSION || process.env.ANTIGRAVITY_HOME || process.env.IDX_CHANNEL) return 'antigravity'
+  return 'standalone'
+}
+
+export function detectPlatform() {
+  const platform = os.platform()
+  const arch = os.arch()
+  const release = os.release()
+  const agentHost = detectAgentHost()
+
+  const isTermuxOrAndroid =
+    platform === 'android' ||
+    Boolean(process.env.ANDROID_ROOT || process.env.TERMUX_VERSION) ||
+    fs.existsSync('/system/build.prop')
+
+  if (isTermuxOrAndroid) {
+    const manufacturer = runQuiet('getprop', ['ro.product.manufacturer']) || 'Android'
+    const brand = runQuiet('getprop', ['ro.product.brand']) || manufacturer
+    const model = runQuiet('getprop', ['ro.product.model']) || 'Unknown'
+    const sdk = Number(runQuiet('getprop', ['ro.build.version.sdk'])) || 0
+    const oneUiRaw = runQuiet('getprop', ['ro.build.version.oneui'])
+    const oneUiVersion = oneUiRaw ? Number(oneUiRaw) : null
+    const isSamsung = /samsung/i.test(manufacturer) || /samsung/i.test(brand) || oneUiVersion !== null
+
+    let oneUiLabel = 'Android'
+    if (isSamsung) {
+      if (oneUiVersion && oneUiVersion >= 50000) oneUiLabel = `Samsung One UI ${(oneUiVersion / 10000).toFixed(1)}`
+      else if (sdk >= 35) oneUiLabel = 'Samsung One UI 7+'
+      else if (sdk === 34) oneUiLabel = 'Samsung One UI 6'
+      else if (sdk === 33) oneUiLabel = 'Samsung One UI 5'
+      else oneUiLabel = 'Samsung One UI'
+    }
+
+    const characteristics = runQuiet('getprop', ['ro.build.characteristics'])
+    const isTablet = characteristics.includes('tablet')
+    const isFoldable = /SM-F9|SM-F7/i.test(model)
+
+    return {
+      kind: 'android',
+      os: 'android',
+      arch,
+      release,
+      agentHost,
+      isSamsung,
+      manufacturer,
+      model,
+      sdk,
+      oneUiVersion,
+      oneUiLabel,
+      formFactor: isFoldable ? 'foldable' : isTablet ? 'tablet' : 'phone',
+      supportsSleep: false,
+      supportsMinimize: true,
+      defaultMirrorRoot: '/sdcard/Download/DSH-Go/self-preserve',
+      powerStrategy: isSamsung ? 'samsung-quick-settings-or-dex' : 'android-power-menu',
+    }
+  }
+
+  if (platform === 'win32') {
+    return {
+      kind: 'desktop',
+      os: 'windows',
+      arch,
+      release,
+      agentHost,
+      isSamsung: false,
+      manufacturer: 'PC',
+      model: os.hostname(),
+      oneUiLabel: null,
+      formFactor: 'desktop',
+      supportsSleep: true,
+      supportsMinimize: true,
+      defaultMirrorRoot: path.join(os.homedir(), 'Documents', 'DSH-Go', 'self-preserve'),
+      powerStrategy: 'windows-shutdown-cli',
+    }
+  }
+
+  if (platform === 'darwin') {
+    return {
+      kind: 'desktop',
+      os: 'macos',
+      arch,
+      release,
+      agentHost,
+      isSamsung: false,
+      manufacturer: 'Apple',
+      model: os.hostname(),
+      oneUiLabel: null,
+      formFactor: 'desktop',
+      supportsSleep: true,
+      supportsMinimize: true,
+      defaultMirrorRoot: path.join(os.homedir(), 'Documents', 'DSH-Go', 'self-preserve'),
+      powerStrategy: 'macos-osascript-or-pmset',
+    }
+  }
+
+  const isWsl = /microsoft|wsl/i.test(release) || Boolean(process.env.WSL_DISTRO_NAME)
+  return {
+    kind: 'desktop',
+    os: isWsl ? 'wsl' : 'linux',
+    arch,
+    release,
+    agentHost,
+    isSamsung: false,
+    manufacturer: 'Linux',
+    model: os.hostname(),
+    oneUiLabel: null,
+    formFactor: 'desktop',
+    supportsSleep: !isWsl,
+    supportsMinimize: true,
+    defaultMirrorRoot: path.join(os.homedir(), 'DSH-Go', 'self-preserve'),
+    powerStrategy: isWsl ? 'wsl-windows-interop' : 'linux-systemctl-logind',
+  }
+}
+
+export function runPreflightChecks(dshHomeDir, platformInfo = detectPlatform()) {
+  const warnings = []
+  const blockers = []
+
+  if (platformInfo.os !== 'windows') {
+    const whoOut = runQuiet('who', [])
+    if (whoOut) {
+      const lines = whoOut.split('\n').filter(Boolean)
+      const sshSessions = lines.filter((l) => /\(\d+\.\d+\.\d+\.\d+\)|pts\//.test(l))
+      if (sshSessions.length > 1) {
+        warnings.push(`偵測到 ${sshSessions.length} 個活躍終端/SSH 會話，關機將中斷所有遠端連線。`)
+      }
+    }
+  }
+
+  if (platformInfo.os !== 'windows') {
+    const psOut = runQuiet('ps', ['-eo', 'comm='])
+    if (psOut) {
+      const procs = psOut.split('\n').map((s) => s.trim())
+      const busyTools = ['rsync', 'dd', 'tar', '7z', 'zip', 'scp', 'aria2c', 'curl', 'wget']
+      const found = [...new Set(procs.filter((p) => busyTools.includes(p)))]
+      if (found.length > 0) {
+        warnings.push(`背景仍有正在執行的傳輸/壓縮進程：${found.join(', ')}`)
+      }
+    }
+  } else {
+    const taskOut = runQuiet('tasklist', ['/NH', '/FO', 'CSV'])
+    if (taskOut) {
+      const busyWin = ['robocopy.exe', '7z.exe', 'tar.exe', 'curl.exe']
+      const found = busyWin.filter((t) => taskOut.toLowerCase().includes(t))
+      if (found.length > 0) {
+        warnings.push(`背景仍有正在執行的傳輸/壓縮進程：${found.join(', ')}`)
+      }
+    }
+  }
+
+  const ckptRoot = path.join(dshHomeDir, 'checkpoints')
+  if (fs.existsSync(ckptRoot)) {
+    try {
+      for (const slug of fs.readdirSync(ckptRoot)) {
+        const latest = path.join(ckptRoot, slug, 'latest.json')
+        if (!fs.existsSync(latest)) continue
+        const data = JSON.parse(fs.readFileSync(latest, 'utf8'))
+        if (data.status === 'in_progress') {
+          warnings.push(`檢查點 [${slug}] 狀態仍為 in_progress，建議先更新為 done 或 blocked。`)
+        }
+      }
+    } catch {}
+  }
+
+  if (platformInfo.kind === 'android') {
+    const wakefulness = runQuiet('dumpsys', ['power'])
+    if (wakefulness && /mWakefulness=(Asleep|Dozing)/i.test(wakefulness)) {
+      blockers.push('裝置螢幕目前處於休眠/鎖屏狀態，無法透過 UI 自動化點擊電源選單。')
+    }
+  }
+
+  return {
+    ok: blockers.length === 0,
+    platform: platformInfo,
+    blockers,
+    warnings,
+    checkedAt: new Date().toISOString(),
+  }
+}
+
+\end{lstlisting}
+\subsection{\texttt{plugin/lib/power\_manager.js}}
+\begin{lstlisting}
+// Multi-Platform Power & Energy Manager (power telemetry, visible minimize, graceful exit, auto-shutdown).
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { detectPlatform, runQuiet } from './platform.js'
+
+/**
+ * Observe real-time multi-platform power & energy state:
+ * - Power source: 'ac' | 'battery' | 'ups' | 'unknown'
+ * - Battery level (0-100) & charging status ('charging' | 'discharging' | 'full' | 'not-charging' | 'unknown')
+ * - Low-power / battery-saver mode & thermal throttling hint
+ */
+export function observePowerState(platformInfo = detectPlatform()) {
+  const observedAt = new Date().toISOString()
+
+  if (platformInfo.kind === 'android') {
+    const dump = runQuiet('dumpsys', ['battery'])
+    if (dump) {
+      const ac = /AC powered:\s*true/i.test(dump)
+      const usb = /USB powered:\s*true/i.test(dump)
+      const wireless = /Wireless powered:\s*true/i.test(dump)
+      const levelMatch = /level:\s*(\d+)/i.exec(dump)
+      const statusMatch = /status:\s*(\d+)/i.exec(dump)
+      const tempMatch = /temperature:\s*(\d+)/i.exec(dump)
+      const level = levelMatch ? Number(levelMatch[1]) : null
+      // Android BatteryManager status: 2=CHARGING, 3=DISCHARGING, 4=NOT_CHARGING, 5=FULL
+      const statusCode = statusMatch ? Number(statusMatch[1]) : 0
+      const chargingMap = { 2: 'charging', 3: 'discharging', 4: 'not-charging', 5: 'full' }
+      const chargingState = chargingMap[statusCode] || 'unknown'
+      const onExternalPower = ac || usb || wireless
+      const powerSource = onExternalPower ? 'ac' : 'battery'
+      const tempC = tempMatch ? Number(tempMatch[1]) / 10 : null
+      const lowPowerMode = runQuiet('settings', ['get', 'global', 'low_power']) === '1'
+
+      return {
+        platform: platformInfo.os,
+        isSamsung: platformInfo.isSamsung,
+        powerSource,
+        onExternalPower,
+        batteryPercent: level,
+        chargingState,
+        temperatureC: tempC,
+        lowPowerMode,
+        criticalBattery: level !== null && !onExternalPower && level <= 15,
+        observedAt,
+      }
+    }
+    return {
+      platform: 'android',
+      isSamsung: platformInfo.isSamsung,
+      powerSource: 'unknown',
+      onExternalPower: null,
+      batteryPercent: null,
+      chargingState: 'unknown',
+      temperatureC: null,
+      lowPowerMode: false,
+      criticalBattery: false,
+      observedAt,
+    }
+  }
+
+  if (platformInfo.os === 'windows') {
+    const raw = runQuiet('powershell', [
+      '-NoProfile',
+      '-Command',
+      'Get-CimInstance Win32_Battery | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress',
+    ], 2500)
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw)
+        const bat = Array.isArray(parsed) ? parsed[0] : parsed
+        if (bat && typeof bat.EstimatedChargeRemaining === 'number') {
+          // BatteryStatus: 1=Discharging, 2=AC/Charging
+          const onAc = bat.BatteryStatus === 2 || bat.BatteryStatus === 6 || bat.BatteryStatus === 7
+          return {
+            platform: 'windows',
+            isSamsung: false,
+            powerSource: onAc ? 'ac' : 'battery',
+            onExternalPower: onAc,
+            batteryPercent: bat.EstimatedChargeRemaining,
+            chargingState: onAc ? 'charging' : 'discharging',
+            temperatureC: null,
+            lowPowerMode: false,
+            criticalBattery: !onAc && bat.EstimatedChargeRemaining <= 15,
+            observedAt,
+          }
+        }
+      } catch {}
+    }
+    // Desktop PC without battery -> always AC powered
+    return {
+      platform: 'windows',
+      isSamsung: false,
+      powerSource: 'ac',
+      onExternalPower: true,
+      batteryPercent: null,
+      chargingState: 'not-applicable',
+      temperatureC: null,
+      lowPowerMode: false,
+      criticalBattery: false,
+      observedAt,
+    }
+  }
+
+  if (platformInfo.os === 'macos') {
+    const battOut = runQuiet('pmset', ['-g', 'batt'])
+    if (battOut) {
+      const onAc = /AC Power/i.test(battOut)
+      const pctMatch = /(\d+)%/.exec(battOut)
+      const level = pctMatch ? Number(pctMatch[1]) : null
+      const charging = /;\s*charging;/i.test(battOut) ? 'charging' : /;\s*charged;/i.test(battOut) ? 'full' : level !== null ? 'discharging' : 'not-applicable'
+      return {
+        platform: 'macos',
+        isSamsung: false,
+        powerSource: onAc ? 'ac' : 'battery',
+        onExternalPower: onAc,
+        batteryPercent: level,
+        chargingState: charging,
+        temperatureC: null,
+        lowPowerMode: /lowpowermode\s+1/i.test(runQuiet('pmset', ['-g'])),
+        criticalBattery: level !== null && !onAc && level <= 15,
+        observedAt,
+      }
+    }
+  }
+
+  // Linux / WSL: inspect /sys/class/power_supply
+  const psRoot = '/sys/class/power_supply'
+  if (fs.existsSync(psRoot)) {
+    try {
+      const entries = fs.readdirSync(psRoot)
+      let batteryPercent = null
+      let chargingState = 'not-applicable'
+      let onAc = null
+
+      for (const name of entries) {
+        const base = path.join(psRoot, name)
+        const typeFile = path.join(base, 'type')
+        const type = fs.existsSync(typeFile) ? fs.readFileSync(typeFile, 'utf8').trim() : ''
+        if (type === 'Mains') {
+          const onlineFile = path.join(base, 'online')
+          if (fs.existsSync(onlineFile)) {
+            onAc = fs.readFileSync(onlineFile, 'utf8').trim() === '1'
+          }
+        } else if (type === 'Battery') {
+          const capFile = path.join(base, 'capacity')
+          const statFile = path.join(base, 'status')
+          if (fs.existsSync(capFile)) batteryPercent = Number(fs.readFileSync(capFile, 'utf8').trim())
+          if (fs.existsSync(statFile)) chargingState = fs.readFileSync(statFile, 'utf8').trim().toLowerCase()
+        }
+      }
+
+      const powerSource = onAc === true ? 'ac' : batteryPercent !== null ? 'battery' : 'ac'
+      return {
+        platform: platformInfo.os,
+        isSamsung: false,
+        powerSource,
+        onExternalPower: onAc ?? (batteryPercent === null),
+        batteryPercent,
+        chargingState,
+        temperatureC: null,
+        lowPowerMode: false,
+        criticalBattery: batteryPercent !== null && onAc === false && batteryPercent <= 15,
+        observedAt,
+      }
+    } catch {}
+  }
+
+  return {
+    platform: platformInfo.os,
+    isSamsung: false,
+    powerSource: 'ac',
+    onExternalPower: true,
+    batteryPercent: null,
+    chargingState: 'not-applicable',
+    temperatureC: null,
+    lowPowerMode: false,
+    criticalBattery: false,
+    observedAt,
+  }
+}
+
+/**
+ * Build an explicit, user-authorized plan for visible minimization, task finalization,
+ * graceful exit, and optional system power actions. Never conceal processes or resist user termination.
+ */
+export function buildPowerActionPlan(action, platformInfo = detectPlatform()) {
+  if (platformInfo.kind === 'android') {
+    const actionLabel = action === 'restart' ? 'Restart / 重新啟動' : 'Power off / 關機'
+    return {
+      mode: 'ui-automation',
+      action,
+      keepAliveHint: '不修改系統電池策略、不建立隱藏常駐；任務收尾期間由宿主正常管理 App 生命週期。',
+      minimizeStep: '如使用者已授權 UI 操作，按 Home 將可見 App 切到背景；這不是隱藏程序，也不阻止使用者停止 App。',
+      shutdownStep: platformInfo.isSamsung
+        ? `展開 ${platformInfo.oneUiLabel} 通知欄/快速設定（或 DeX 電源選單），點按電源圖示並對「${actionLabel}」連續點按兩次確認自動關機。`
+        : `打開 Android 系統電源選單並二次確認「${actionLabel}」。`,
+    }
+  }
+
+  if (platformInfo.os === 'windows') {
+    const cmd = action === 'restart'
+      ? { bin: 'shutdown', args: ['/r', '/t', '30', '/c', 'DSH Safe Shutdown: Restarting'] }
+      : action === 'sleep'
+        ? { bin: 'rundll32.exe', args: ['powrprof.dll,SetSuspendState', '0,1,0'] }
+        : { bin: 'shutdown', args: ['/s', '/t', '30', '/c', 'DSH Safe Shutdown: Powering off'] }
+    return {
+      mode: 'exec',
+      action,
+      keepAliveHint: '不安裝隱藏常駐或抵抗 Task End 的程序；僅在已授權的關機倒數期間交由作業系統處理。',
+      minimizeStep: '將目前可見視窗最小化至工作列；不隱藏程序、不修改啟動項。',
+      cmd,
+    }
+  }
+
+  if (platformInfo.os === 'macos') {
+    const cmd = action === 'restart'
+      ? { bin: 'osascript', args: ['-e', 'tell app "System Events" to restart'] }
+      : action === 'sleep'
+        ? { bin: 'pmset', args: ['sleepnow'] }
+        : { bin: 'osascript', args: ['-e', 'tell app "System Events" to shut down'] }
+    return {
+      mode: 'exec',
+      action,
+      keepAliveHint: '不建立隱藏常駐；系統電源操作僅在使用者已啟用的授權政策下執行。',
+      minimizeStep: '將前端視窗最小化；不將 App 設為隱藏或不可見的常駐程序。',
+      cmd,
+    }
+  }
+
+  if (platformInfo.os === 'wsl') {
+    const cmd = action === 'restart'
+      ? { bin: 'shutdown.exe', args: ['/r', '/t', '30'] }
+      : { bin: 'shutdown.exe', args: ['/s', '/t', '30'] }
+    return {
+      mode: 'exec',
+      action,
+      keepAliveHint: 'WSL 不會建立隱藏常駐；宿主機電源操作必須經明確授權。',
+      minimizeStep: '可最小化可見終端視窗；不隱藏或保護程序免受使用者結束。',
+      cmd,
+    }
+  }
+
+  const cmd = action === 'restart'
+    ? { bin: 'systemctl', args: ['reboot'] }
+    : action === 'sleep'
+      ? { bin: 'systemctl', args: ['suspend'] }
+      : { bin: 'systemctl', args: ['poweroff'] }
+  return {
+    mode: 'exec',
+    action,
+    keepAliveHint: '不使用 systemd-inhibit 或 detached 常駐來規避使用者終止；電源操作須符合明確授權。',
+    minimizeStep: '若處於桌面環境，可將可見視窗最小化；不隱藏程序。',
+    cmd,
+  }
+}
+
+export function createPowerManager(options = {}) {
+  const platformInfo = options.platform ?? detectPlatform()
+  const logger = options.logger ?? null
+  const onLowBattery = typeof options.onLowBattery === 'function' ? options.onLowBattery : null
+  const onPowerSourceChange = typeof options.onPowerSourceChange === 'function' ? options.onPowerSourceChange : null
+
+  let timer = null
+  let lastState = null
+  let lowBatteryAlerted = false
+
+  const poll = () => {
+    const current = observePowerState(platformInfo)
+    if (lastState && lastState.powerSource !== current.powerSource && current.powerSource !== 'unknown') {
+      logger?.info?.(`[power-manager] power source changed: ${lastState.powerSource} -> ${current.powerSource}`)
+      try { onPowerSourceChange?.(current, lastState) } catch {}
+    }
+    if (current.criticalBattery && !lowBatteryAlerted) {
+      lowBatteryAlerted = true
+      logger?.warn?.(`[power-manager] critical battery (${current.batteryPercent}%) on ${platformInfo.os}`)
+      try { onLowBattery?.(current) } catch {}
+    } else if (!current.criticalBattery) {
+      lowBatteryAlerted = false
+    }
+    lastState = current
+    return current
+  }
+
+  const start = (intervalMs = 30_000) => {
+    if (timer !== null) return
+    poll()
+    timer = setInterval(poll, intervalMs)
+    timer.unref?.()
+  }
+
+  const stop = () => {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+
+  return {
+    start,
+    stop,
+    poll,
+    status: () => lastState ?? poll(),
+    plan: (action) => buildPowerActionPlan(action, platformInfo),
+  }
+}
+
+\end{lstlisting}
+\subsection{\texttt{plugin/lib/recovery.js}}
+\begin{lstlisting}
+// Independent Recovery Lifecycle Manager.
+// Operates its own lifecycle to detect unclean exits and resume interrupted tasks,
+// while strictly respecting user stop, uninstall, or authorization revocation.
+import fs from 'node:fs'
+import path from 'node:path'
+
+function nowIso() {
+  return new Date().toISOString()
+}
+
+function writeAtomicJson(file, payload) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
+  try {
+    const fd = fs.openSync(tmp, 'w', 0o600)
+    try {
+      fs.writeFileSync(fd, JSON.stringify(payload, null, 2) + '\n')
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(tmp, file)
+  } finally {
+    try { fs.unlinkSync(tmp) } catch {}
+  }
+}
+
+export function createRecoveryManager(options) {
+  const storeDir = options.storeDir
+  const dshHomeDir = options.dshHomeDir
+  const logger = options.logger ?? null
+  const onAudit = typeof options.onAudit === 'function' ? options.onAudit : () => {}
+
+  const recoveryDir = path.join(storeDir, 'recovery')
+  const lifecycleFile = path.join(recoveryDir, 'lifecycle.json')
+  const revocationFile = path.join(recoveryDir, 'revoked.json')
+  const configFile = path.join(storeDir, 'config.json')
+
+  let heartbeatTimer = null
+  let active = false
+
+  /**
+   * Check whether the user has stopped, disabled, uninstalled, or revoked authorization.
+   * Recovery MUST NOT bypass any explicit user revocation or stop state.
+   */
+  const checkAuthorization = () => {
+    // 1. Explicit revocation marker
+    if (fs.existsSync(revocationFile)) {
+      try {
+        const rev = JSON.parse(fs.readFileSync(revocationFile, 'utf8'))
+        if (rev && rev.revoked === true) {
+          return { authorized: false, reason: rev.reason || 'user-revoked' }
+        }
+      } catch {
+        return { authorized: false, reason: 'revocation-file-present' }
+      }
+    }
+
+    // 2. Check if skill/plugin directories were uninstalled
+    const skillNew = path.join(dshHomeDir, 'skills', 'safe-shutdown')
+    const skillLegacy = path.join(dshHomeDir, 'skills', 'samsung-safe-shutdown')
+    const pluginDir = path.join(dshHomeDir, 'dsh-go', 'plugins', 'local-self-preserve')
+    if (fs.existsSync(path.join(dshHomeDir, 'skills')) && !fs.existsSync(skillNew) && !fs.existsSync(skillLegacy) && !fs.existsSync(pluginDir)) {
+      return { authorized: false, reason: 'uninstalled' }
+    }
+
+    // 3. Check config.json enabled / recoveryEnabled flags
+    if (fs.existsSync(configFile)) {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(configFile, 'utf8'))
+        if (cfg.enabled === false || cfg.recoveryEnabled === false) {
+          return { authorized: false, reason: 'user-disabled' }
+        }
+      } catch {}
+    }
+
+    return { authorized: true, reason: null }
+  }
+
+  const readLifecycle = () => {
+    try {
+      return JSON.parse(fs.readFileSync(lifecycleFile, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  const scanPendingCheckpoints = () => {
+    const ckptRoot = path.join(dshHomeDir, 'checkpoints')
+    const pending = []
+    if (!fs.existsSync(ckptRoot)) return pending
+    try {
+      for (const slug of fs.readdirSync(ckptRoot)) {
+        const latest = path.join(ckptRoot, slug, 'latest.json')
+        if (!fs.existsSync(latest)) continue
+        const data = JSON.parse(fs.readFileSync(latest, 'utf8'))
+        if (data.status === 'in_progress' || data.status === 'blocked') {
+          pending.push({
+            slug: data.slug || slug,
+            status: data.status,
+            title: data.title || slug,
+            saved_at: data.saved_at,
+            resume: data.resume || '',
+            todo: data.todo || [],
+          })
+        }
+      }
+    } catch {}
+    return pending
+  }
+
+  /**
+   * Start the independent recovery lifecycle.
+   * Detects if the previous run ended uncleanly (e.g., crash, SIGKILL, battery loss)
+   * and prepares a recovery plan without bypassing user stop/revocation decisions.
+   */
+  const start = () => {
+    const auth = checkAuthorization()
+    if (!auth.authorized) {
+      active = false
+      logger?.info?.(`[recovery] not starting: ${auth.reason}`)
+      return { started: false, authorized: false, reason: auth.reason, needsRecovery: false, pendingTasks: [] }
+    }
+
+    const prev = readLifecycle()
+    const uncleanShutdown = prev !== null && prev.state === 'running'
+    const pendingTasks = scanPendingCheckpoints()
+    const needsRecovery = uncleanShutdown || pendingTasks.length > 0
+
+    active = true
+    writeAtomicJson(lifecycleFile, {
+      state: 'running',
+      pid: process.pid,
+      startedAt: nowIso(),
+      heartbeatAt: nowIso(),
+      previousRun: prev ? { state: prev.state, pid: prev.pid, stoppedAt: prev.stoppedAt || null, heartbeatAt: prev.heartbeatAt } : null,
+      uncleanShutdownDetected: uncleanShutdown,
+    })
+
+    if (needsRecovery) {
+      onAudit('recovery-detected', {
+        uncleanShutdown,
+        pendingSlugs: pendingTasks.map((t) => t.slug),
+      })
+      logger?.warn?.(`[recovery] recovery needed (unclean=${uncleanShutdown}, pendingTasks=${pendingTasks.length})`)
+    }
+
+    heartbeatTimer = setInterval(() => {
+      if (!active) return
+      const currentAuth = checkAuthorization()
+      if (!currentAuth.authorized) {
+        stop(`revoked-during-run:${currentAuth.reason}`)
+        return
+      }
+      const cur = readLifecycle() || {}
+      writeAtomicJson(lifecycleFile, {
+        ...cur,
+        state: 'running',
+        pid: process.pid,
+        heartbeatAt: nowIso(),
+      })
+    }, 15_000)
+    heartbeatTimer.unref?.()
+
+    return {
+      started: true,
+      authorized: true,
+      uncleanShutdown,
+      needsRecovery,
+      pendingTasks,
+    }
+  }
+
+  /**
+   * Cleanly stop the recovery lifecycle (marks state as 'stopped' so next boot knows exit was intentional).
+   */
+  const stop = (reason = 'user-stop') => {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = null
+    }
+    active = false
+    const cur = readLifecycle() || {}
+    writeAtomicJson(lifecycleFile, {
+      ...cur,
+      state: 'stopped',
+      stopReason: reason,
+      stoppedAt: nowIso(),
+    })
+    onAudit('recovery-stopped', { reason })
+  }
+
+  /**
+   * Explicitly revoke recovery authorization (persists across restarts until user re-enables).
+   */
+  const revoke = (reason = 'user-revoked-authorization') => {
+    writeAtomicJson(revocationFile, {
+      revoked: true,
+      reason,
+      revokedAt: nowIso(),
+    })
+    stop(reason)
+    onAudit('recovery-revoked', { reason })
+    return { ok: true, revoked: true, reason }
+  }
+
+  /**
+   * Re-authorize recovery after a previous revocation.
+   */
+  const authorize = () => {
+    try { fs.unlinkSync(revocationFile) } catch {}
+    onAudit('recovery-authorized', {})
+    return { ok: true, authorized: true }
+  }
+
+  const status = () => {
+    const auth = checkAuthorization()
+    const lifecycle = readLifecycle()
+    const pendingTasks = auth.authorized ? scanPendingCheckpoints() : []
+    return {
+      active,
+      authorized: auth.authorized,
+      authReason: auth.reason,
+      lifecycle,
+      pendingTasks,
+    }
+  }
+
+  return {
+    start,
+    stop,
+    revoke,
+    authorize,
+    checkAuthorization,
+    scanPendingCheckpoints,
+    status,
+  }
+}
+
+\end{lstlisting}
+\subsection{\texttt{plugin/test/smoke.test.mjs}}
+\begin{lstlisting}
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { createGuardian, ensureConfig, readConfig, restoreSnapshot, storePaths } from '../lib/guardian.js'
+import { apply } from '../lib/index.js'
+import { detectPlatform, runPreflightChecks } from '../lib/platform.js'
+import { buildPowerActionPlan, observePowerState } from '../lib/power_manager.js'
+import { createRecoveryManager } from '../lib/recovery.js'
+
+function makeHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-v021-'))
+  process.env.DSH_HOME = home
+  for (const dir of ['sessions/project', 'checkpoints/demo', 'storages', 'dsh-memento', 'skills/safe-shutdown']) {
+    fs.mkdirSync(path.join(home, dir), { recursive: true })
+  }
+  fs.writeFileSync(path.join(home, 'sessions/project/session.jsonl'), 'hello\n')
+  fs.writeFileSync(path.join(home, 'checkpoints/demo/latest.json'), '{"ok":true,"status":"done"}\n')
+  fs.writeFileSync(path.join(home, 'storages/state.json'), '{"a":1}\n')
+  fs.writeFileSync(path.join(home, 'dsh-memento/memory.db'), 'db')
+  fs.writeFileSync(path.join(home, 'skills/safe-shutdown/SKILL.md'), '# skill\n')
+  ensureConfig()
+  return home
+}
+
+test('two-phase restore stages and verifies integrity before touching live files', () => {
+  const home = makeHome()
+  try {
+    const cfg = readConfig()
+    fs.writeFileSync(storePaths().config, JSON.stringify({ ...cfg, keepSnapshots: 3 }))
+    const guardian = createGuardian()
+    const first = guardian.snapshotNow('test-atomic')
+    assert.equal(first.ok, true, first.error)
+
+    // Mutate live state
+    fs.writeFileSync(path.join(home, 'sessions/project/session.jsonl'), 'mutated-live\n')
+
+    // Tamper with snapshot file to prove staging verification rejects corrupt data BEFORE touching live files
+    const tamperedSnap = guardian.snapshotNow('test-tamper')
+    assert.equal(tamperedSnap.ok, true)
+    fs.writeFileSync(path.join(tamperedSnap.snapshotDir, 'files/sessions/project/session.jsonl'), 'corrupted-bytes\n')
+    const failedRestore = restoreSnapshot(tamperedSnap.id)
+    assert.equal(failedRestore.ok, false)
+    assert.match(failedRestore.error, /SHA-256|大小不符/)
+    // Live file must remain untouched after failed staging check
+    assert.equal(fs.readFileSync(path.join(home, 'sessions/project/session.jsonl'), 'utf8'), 'mutated-live\n')
+
+    // Valid snapshot performs full two-phase atomic restore
+    const goodRestore = restoreSnapshot(first.id)
+    assert.equal(goodRestore.ok, true, goodRestore.error)
+    assert.equal(goodRestore.atomic, true)
+    assert.equal(fs.readFileSync(path.join(home, 'sessions/project/session.jsonl'), 'utf8'), 'hello\n')
+
+    // Ensure no leftover staging or backup directories exist
+    const leftovers = fs.readdirSync(home).filter((n) => n.startsWith('.restore-'))
+    assert.equal(leftovers.length, 0)
+
+    guardian.dispose()
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+
+test('restore rolls back a directory already moved to backup when stage installation fails', () => {
+  const home = makeHome()
+  const originalRename = fs.renameSync
+  let injected = false
+  try {
+    const guardian = createGuardian()
+    const snap = guardian.snapshotNow('test-rollback')
+    assert.equal(snap.ok, true, snap.error)
+    fs.writeFileSync(path.join(home, 'sessions/project/session.jsonl'), 'live-before-restore\n')
+
+    fs.renameSync = function (from, to) {
+      const source = String(from)
+      const target = String(to)
+      if (!injected && source.includes('.restore-stage-') && target === path.join(home, 'sessions')) {
+        injected = true
+        const err = new Error('injected stage-to-live rename failure')
+        err.code = 'EIO'
+        throw err
+      }
+      return originalRename.call(fs, from, to)
+    }
+
+    const result = restoreSnapshot(snap.id)
+    assert.equal(injected, true, 'fault injection should run')
+    assert.equal(result.ok, false)
+    assert.equal(result.rollbackComplete, true)
+    assert.equal(fs.readFileSync(path.join(home, 'sessions/project/session.jsonl'), 'utf8'), 'live-before-restore\n')
+    assert.equal(fs.readdirSync(home).some((n) => n.startsWith('.restore-backup-')), false)
+    guardian.dispose()
+  } finally {
+    fs.renameSync = originalRename
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('signal handler does not swallow signals when other listeners exist', () => {
+  const home = makeHome()
+  try {
+    let externalListenerCalled = 0
+    const externalHandler = () => {
+      externalListenerCalled += 1
+    }
+    process.on('SIGHUP', externalHandler)
+
+    const guardian = createGuardian()
+    guardian.start()
+
+    // Emit SIGHUP: guardian should take snapshot, detach itself, and NOT prevent externalHandler from running
+    process.emit('SIGHUP')
+    assert.equal(externalListenerCalled, 1)
+
+    // Emit SIGHUP again: guardian listener was detached, externalHandler still receives it cleanly
+    process.emit('SIGHUP')
+    assert.equal(externalListenerCalled, 2)
+
+    process.removeListener('SIGHUP', externalHandler)
+    guardian.dispose()
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('independent recovery lifecycle respects user stop, uninstall, and revocation', () => {
+  const home = makeHome()
+  try {
+    // Write an in_progress checkpoint to simulate an interrupted task
+    fs.writeFileSync(
+      path.join(home, 'checkpoints/demo/latest.json'),
+      JSON.stringify({ slug: 'demo', status: 'in_progress', title: 'Interrupted job', resume: 'Continue step 2' }),
+    )
+
+    const recovery = createRecoveryManager({
+      storeDir: storePaths().store,
+      dshHomeDir: home,
+    })
+
+    // 1. Authorized start detects pending task
+    const boot1 = recovery.start()
+    assert.equal(boot1.started, true)
+    assert.equal(boot1.authorized, true)
+    assert.equal(boot1.needsRecovery, true)
+    assert.equal(boot1.pendingTasks.length, 1)
+
+    // 2. User revokes authorization -> recovery stops and refuses to start on subsequent boot
+    recovery.revoke('user-revoked-test')
+    const boot2 = recovery.start()
+    assert.equal(boot2.started, false)
+    assert.equal(boot2.authorized, false)
+    assert.equal(boot2.reason, 'user-revoked-test')
+
+    // 3. Re-authorizing allows recovery to start again
+    recovery.authorize()
+    const boot3 = recovery.start()
+    assert.equal(boot3.started, true)
+    assert.equal(boot3.authorized, true)
+    recovery.stop('test-cleanup')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('power manager observes power state and builds visible-minimize + authorized power-action plans', () => {
+  const pwr = observePowerState(detectPlatform())
+  assert.ok(['ac', 'battery', 'ups', 'unknown'].includes(pwr.powerSource))
+
+  const samsungPlan = buildPowerActionPlan('shutdown', { kind: 'android', os: 'android', isSamsung: true, oneUiLabel: 'Samsung One UI 7+' })
+  assert.equal(samsungPlan.mode, 'ui-automation')
+  assert.match(samsungPlan.minimizeStep, /Home/)
+  assert.match(samsungPlan.shutdownStep, /Samsung One UI 7\+/)
+
+  const winPlan = buildPowerActionPlan('shutdown', { kind: 'desktop', os: 'windows', isSamsung: false })
+  assert.equal(winPlan.mode, 'exec')
+  assert.equal(winPlan.cmd.bin, 'shutdown')
+  assert.match(winPlan.minimizeStep, /最小化/)
+})
+
+test('all v0.2.2 commands register and execute properly', async () => {
+  const home = makeHome()
+  try {
+    const commands = []
+    const disposers = []
+    const schedule = {
+      async create() { return { id: 'sch-1' } },
+      async list() { return { items: [] } },
+    }
+    const commandCtx = {
+      commands: {
+        register(def) {
+          commands.push(def)
+          return () => {}
+        },
+      },
+      effect(fn) {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+      },
+    }
+    const ctx = {
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      get(name) { return name === 'schedule' ? schedule : undefined },
+      effect(fn) {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+      },
+      inject(names, cb) {
+        if (names.length === 1 && names[0] === 'commands') cb(commandCtx)
+      },
+    }
+    apply(ctx)
+    const names = commands.map((c) => c.name)
+    for (const expected of ['safe-save', 'safe-power', 'safe-recover', 'safe-exit', 'safe-shutdown', 'safe-restart', 'safe-sleep', 'safe-check', 'safe-cancel', 'safe-status']) {
+      assert.ok(names.includes(expected), `missing command ${expected}`)
+    }
+    const byName = Object.fromEntries(commands.map((c) => [c.name, c]))
+
+    const pwrRes = byName['safe-power'].handler()
+    assert.equal(pwrRes.kind, 'success')
+    assert.match(pwrRes.text, /供電來源/)
+
+    const recRes = byName['safe-recover'].handler({ rawInput: 'status' })
+    assert.equal(recRes.kind, 'success')
+    assert.match(recRes.text, /Recovery 授權狀態/)
+
+    const preflight = runPreflightChecks(home, detectPlatform())
+    assert.equal(typeof preflight.ok, 'boolean')
+
+    for (const d of disposers) d()
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+\end{lstlisting}
+\subsection{\texttt{scripts/checkpoint.py}}
+\begin{lstlisting}
+#!/usr/bin/env python3
+"""Cross-platform & multi-agent atomic checkpoints, power observer, and preflight checker (v0.2.2).
+
+Supports DSH / DSH Go, OpenAI Codex CLI, Claude Code, and Google Antigravity.
+Provides:
+  - Daily monitor & task-end atomic checkpoints (--slug, --status, --summary, --done, --todo, --file, --resume)
+  - Multi-platform power & energy state observation (--power-status)
+  - Pre-flight shutdown readiness checks (--preflight)
+  - SHA-256 file integrity verification (--verify-files)
+  - End-to-end checkpoint verification + explicitly authorized desktop power action (--auto-shutdown)
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCHEMA = 2
+DEFAULT_SLUG = "default"
+DEFAULT_KEEP = 50
+
+
+def detect_agent_host() -> str:
+    if os.environ.get("DSH_SESSION_ID") or os.environ.get("DSH_HOME"):
+        return "dsh"
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("OPENAI_CODEX") or os.environ.get("CODEX_HOME"):
+        return "codex"
+    if os.environ.get("CLAUDE_CODE") or os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get("ANTHROPIC_CLAUDE_CODE"):
+        return "claude-code"
+    if os.environ.get("ANTIGRAVITY_SESSION") or os.environ.get("ANTIGRAVITY_HOME") or os.environ.get("IDX_CHANNEL"):
+        return "antigravity"
+    return "standalone"
+
+
+def detect_platform_info() -> dict:
+    sys_name = platform.system().lower()
+    agent_host = detect_agent_host()
+    is_android = (
+        sys_name == "android"
+        or bool(os.environ.get("ANDROID_ROOT") or os.environ.get("TERMUX_VERSION"))
+        or Path("/system/build.prop").exists()
+    )
+    if is_android:
+        manufacturer = ""
+        model = ""
+        oneui = ""
+        try:
+            manufacturer = subprocess.check_output(["getprop", "ro.product.manufacturer"], text=True, timeout=1).strip()
+            model = subprocess.check_output(["getprop", "ro.product.model"], text=True, timeout=1).strip()
+            oneui = subprocess.check_output(["getprop", "ro.build.version.oneui"], text=True, timeout=1).strip()
+        except Exception:
+            pass
+        is_samsung = "samsung" in manufacturer.lower() or bool(oneui)
+        return {
+            "kind": "android",
+            "os": "android",
+            "agent_host": agent_host,
+            "is_samsung": is_samsung,
+            "manufacturer": manufacturer or "Android",
+            "model": model or "Unknown",
+            "oneui": oneui or None,
+            "mirror_root": Path("/sdcard/Download/DSH-Go/checkpoints"),
+        }
+
+    if sys_name == "windows":
+        return {
+            "kind": "desktop",
+            "os": "windows",
+            "agent_host": agent_host,
+            "is_samsung": False,
+            "manufacturer": "PC",
+            "model": platform.node(),
+            "oneui": None,
+            "mirror_root": Path.home() / "Documents" / "DSH-Go" / "checkpoints",
+        }
+
+    if sys_name == "darwin":
+        return {
+            "kind": "desktop",
+            "os": "macos",
+            "agent_host": agent_host,
+            "is_samsung": False,
+            "manufacturer": "Apple",
+            "model": platform.node(),
+            "oneui": None,
+            "mirror_root": Path.home() / "Documents" / "DSH-Go" / "checkpoints",
+        }
+
+    is_wsl = "microsoft" in platform.release().lower() or bool(os.environ.get("WSL_DISTRO_NAME"))
+    return {
+        "kind": "desktop",
+        "os": "wsl" if is_wsl else "linux",
+        "agent_host": agent_host,
+        "is_samsung": False,
+        "manufacturer": "Linux",
+        "model": platform.node(),
+        "oneui": None,
+        "mirror_root": Path.home() / "DSH-Go" / "checkpoints",
+    }
+
+
+def observe_power_state(plat: dict | None = None) -> dict:
+    plat = plat or detect_platform_info()
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+    if plat["kind"] == "android":
+        try:
+            dump = subprocess.check_output(["dumpsys", "battery"], text=True, timeout=2)
+            ac = bool(re.search(r"AC powered:\s*true", dump, re.I))
+            usb = bool(re.search(r"USB powered:\s*true", dump, re.I))
+            wireless = bool(re.search(r"Wireless powered:\s*true", dump, re.I))
+            lvl_m = re.search(r"level:\s*(\d+)", dump, re.I)
+            stat_m = re.search(r"status:\s*(\d+)", dump, re.I)
+            temp_m = re.search(r"temperature:\s*(\d+)", dump, re.I)
+            level = int(lvl_m.group(1)) if lvl_m else None
+            stat_code = int(stat_m.group(1)) if stat_m else 0
+            charging = {2: "charging", 3: "discharging", 4: "not-charging", 5: "full"}.get(stat_code, "unknown")
+            on_ext = ac or usb or wireless
+            return {
+                "os": "android",
+                "is_samsung": plat["is_samsung"],
+                "power_source": "ac" if on_ext else "battery",
+                "on_external_power": on_ext,
+                "battery_percent": level,
+                "charging_state": charging,
+                "temperature_c": (int(temp_m.group(1)) / 10.0) if temp_m else None,
+                "critical_battery": (level is not None and not on_ext and level <= 15),
+                "observed_at": now,
+            }
+        except Exception:
+            return {"os": "android", "power_source": "unknown", "observed_at": now}
+
+    if plat["os"] == "windows":
+        try:
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Battery | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress"],
+                text=True, timeout=3,
+            ).strip()
+            if out:
+                parsed = json.loads(out)
+                bat = parsed[0] if isinstance(parsed, list) else parsed
+                if isinstance(bat, dict) and "EstimatedChargeRemaining" in bat:
+                    pct = int(bat["EstimatedChargeRemaining"])
+                    on_ac = bat.get("BatteryStatus") in (2, 6, 7)
+                    return {
+                        "os": "windows",
+                        "power_source": "ac" if on_ac else "battery",
+                        "on_external_power": on_ac,
+                        "battery_percent": pct,
+                        "charging_state": "charging" if on_ac else "discharging",
+                        "critical_battery": (not on_ac and pct <= 15),
+                        "observed_at": now,
+                    }
+        except Exception:
+            pass
+        return {"os": "windows", "power_source": "ac", "on_external_power": True, "battery_percent": None, "observed_at": now}
+
+    if plat["os"] == "macos":
+        try:
+            out = subprocess.check_output(["pmset", "-g", "batt"], text=True, timeout=2)
+            on_ac = "AC Power" in out
+            pct_m = re.search(r"(\d+)%", out)
+            pct = int(pct_m.group(1)) if pct_m else None
+            return {
+                "os": "macos",
+                "power_source": "ac" if on_ac else "battery",
+                "on_external_power": on_ac,
+                "battery_percent": pct,
+                "charging_state": "charging" if "charging;" in out else ("full" if "charged;" in out else "discharging"),
+                "critical_battery": (pct is not None and not on_ac and pct <= 15),
+                "observed_at": now,
+            }
+        except Exception:
+            pass
+
+    ps_root = Path("/sys/class/power_supply")
+    if ps_root.exists():
+        on_ac = None
+        pct = None
+        charging = "not-applicable"
+        for entry in ps_root.iterdir():
+            t_file = entry / "type"
+            if not t_file.exists():
+                continue
+            ptype = t_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if ptype == "Mains" and (entry / "online").exists():
+                on_ac = (entry / "online").read_text(encoding="utf-8", errors="ignore").strip() == "1"
+            elif ptype == "Battery":
+                if (entry / "capacity").exists():
+                    pct = int((entry / "capacity").read_text(encoding="utf-8", errors="ignore").strip())
+                if (entry / "status").exists():
+                    charging = (entry / "status").read_text(encoding="utf-8", errors="ignore").strip().lower()
+        src = "ac" if on_ac is True else ("battery" if pct is not None else "ac")
+        return {
+            "os": plat["os"],
+            "power_source": src,
+            "on_external_power": on_ac if on_ac is not None else (pct is None),
+            "battery_percent": pct,
+            "charging_state": charging,
+            "critical_battery": (pct is not None and on_ac is False and pct <= 15),
+            "observed_at": now,
+        }
+
+    return {"os": plat["os"], "power_source": "ac", "on_external_power": True, "battery_percent": None, "observed_at": now}
+
+
+def dsh_home() -> Path:
+    raw = os.environ.get("DSH_HOME")
+    return Path(raw).expanduser() if raw else Path.home() / ".dsh"
+
+
+def default_mirror_root() -> Path:
+    override = os.environ.get("DSH_CHECKPOINT_MIRROR")
+    if override:
+        return Path(override).expanduser()
+    return detect_platform_info()["mirror_root"]
+
+
+def parse_slug(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value):
+        raise argparse.ArgumentTypeError(
+            "slug must start with a letter/digit and use only letters, digits, '.', '_' or '-' (max 80 chars)"
+        )
+    return value
+
+
+def fsync_dir(path: Path) -> None:
+    if os.name == "nt":
+        return
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write(path: Path, data: bytes, *, strict_dir_fsync: bool = True) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp), str(path))
+        try:
+            fsync_dir(path.parent)
+        except OSError:
+            if strict_dir_fsync:
+                raise
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def file_fingerprint(raw_path: str) -> dict:
+    path = Path(raw_path).expanduser()
+    if not path.is_absolute():
+        path = (Path.cwd() / path).resolve()
+    else:
+        path = path.resolve()
+    out: dict = {"path": str(path)}
+    if not path.exists():
+        out["kind"] = "missing"
+        return out
+    if path.is_dir():
+        out["kind"] = "dir"
+        return out
+    if not path.is_file():
+        out["kind"] = "other"
+        return out
+    stat = path.stat()
+    out.update({"kind": "file", "size": stat.st_size})
+    if stat.st_size > 100 * 1024 * 1024:
+        out["sha256"] = None
+        out["note"] = "file larger than 100 MiB; checksum skipped"
+        return out
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    out["sha256"] = digest.hexdigest()
+    return out
+
+
+def render_markdown(payload: dict) -> bytes:
+    plat = payload.get("platform") or {}
+    plat_str = f"{plat.get('os', '?')} ({plat.get('model', '-')}, agent={plat.get('agent_host', '-')})"
+    lines: list[str] = [f"# Checkpoint: {payload['title']}", ""]
+    lines += [
+        f"- saved_at: {payload['saved_at']}",
+        f"- slug: {payload['slug']}",
+        f"- status: {payload['status']}",
+        f"- platform: {plat_str}",
+        f"- session_id: {payload.get('session_id') or '-'}",
+        f"- cwd: {payload['cwd']}",
+        "",
+        "## Summary",
+        payload["summary"].strip() or "-",
+        "",
+    ]
+    for key, heading in (("done", "Done"), ("todo", "Todo"), ("files", "Files")):
+        value = payload.get(key) or []
+        if value:
+            lines.append(f"## {heading}")
+            if key == "files":
+                for item in value:
+                    bits = [item.get("path", "?")]
+                    if item.get("kind"):
+                        bits.append(f"({item['kind']})")
+                    if item.get("sha256"):
+                        bits.append(f"sha256={item['sha256']}")
+                    lines.append("- " + " ".join(bits))
+            else:
+                lines.extend(f"- {item}" for item in value)
+            lines.append("")
+    if payload.get("resume"):
+        lines += ["## Resume", payload["resume"], ""]
+    if payload.get("notes"):
+        lines += ["## Notes", payload["notes"], ""]
+    return ("\n".join(lines).rstrip() + "\n").encode("utf-8")
+
+
+def build_payload(args: argparse.Namespace) -> dict:
+    now = dt.datetime.now().astimezone()
+    summary = args.summary.strip()
+    title = (args.title or summary.splitlines()[0] or "Untitled checkpoint")[:160]
+    plat = detect_platform_info()
+    pwr = observe_power_state(plat)
+    return {
+        "schema": SCHEMA,
+        "slug": args.slug,
+        "saved_at": now.isoformat(timespec="seconds"),
+        "platform": {
+            "kind": plat["kind"],
+            "os": plat["os"],
+            "agent_host": plat["agent_host"],
+            "is_samsung": plat["is_samsung"],
+            "model": plat["model"],
+            "oneui": plat["oneui"],
+        },
+        "power": pwr,
+        "cwd": str(Path.cwd()),
+        "session_id": os.environ.get("DSH_SESSION_ID") or os.environ.get("ANTIGRAVITY_SESSION"),
+        "status": args.status,
+        "title": title,
+        "summary": summary,
+        "done": args.done or [],
+        "todo": args.todo or [],
+        "files": [file_fingerprint(item) for item in (args.file or [])],
+        "resume": args.resume or "",
+        "notes": args.notes or "",
+    }
+
+
+def write_checkpoint(args: argparse.Namespace) -> int:
+    if not args.summary or not args.summary.strip():
+        print("error: --summary is required (use --read to inspect a saved checkpoint)", file=sys.stderr)
+        return 2
+
+    payload = build_payload(args)
+    blob = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    markdown = render_markdown(payload)
+    digest = hashlib.sha256(blob).hexdigest()
+    now = dt.datetime.now().astimezone()
+    stamp = now.strftime("%Y%m%dT%H%M%S%f%z")
+
+    base = dsh_home() / "checkpoints" / args.slug
+    history = base / "history"
+    latest_json = base / "latest.json"
+    latest_md = base / "latest.md"
+    history_json = history / f"{stamp}.json"
+
+    try:
+        atomic_write(latest_json, blob, strict_dir_fsync=False)
+        atomic_write(latest_md, markdown, strict_dir_fsync=False)
+        atomic_write(history_json, blob, strict_dir_fsync=False)
+        if latest_json.read_bytes() != blob or latest_md.read_bytes() != markdown:
+            raise RuntimeError("checkpoint read-back did not match what was written")
+    except Exception as exc:
+        print(f"error: could not write primary checkpoint: {exc}", file=sys.stderr)
+        return 1
+
+    keep = max(1, args.keep)
+    try:
+        old = sorted(history.glob("*.json"))
+        for victim in old[:-keep]:
+            victim.unlink()
+    except OSError as exc:
+        print(f"warning: could not prune history: {exc}", file=sys.stderr)
+
+    mirror_root = default_mirror_root()
+    mirror_json = mirror_root / args.slug / "latest.json"
+    mirror_md = mirror_root / args.slug / "latest.md"
+    mirror_ok = True
+    mirror_error = None
+    try:
+        atomic_write(mirror_json, blob, strict_dir_fsync=False)
+        atomic_write(mirror_md, markdown, strict_dir_fsync=False)
+        if mirror_json.read_bytes() != blob:
+            raise RuntimeError("mirror read-back did not match")
+    except Exception as exc:
+        mirror_ok = False
+        mirror_error = str(exc)
+
+    report = {
+        "ok": True,
+        "verified": True,
+        "slug": args.slug,
+        "status": args.status,
+        "platform": payload["platform"],
+        "power": payload["power"],
+        "saved_at": payload["saved_at"],
+        "primary_json": str(latest_json),
+        "primary_md": str(latest_md),
+        "history_json": str(history_json),
+        "mirror_json": str(mirror_json) if mirror_ok else None,
+        "mirror_ok": mirror_ok,
+        "mirror_error": mirror_error,
+        "sha256": digest,
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+def read_checkpoint(slug: str) -> int:
+    base = dsh_home() / "checkpoints" / slug
+    latest = base / "latest.json"
+    if not latest.exists():
+        print(f"error: no checkpoint found at {latest}", file=sys.stderr)
+        return 1
+    print(latest.read_text(encoding="utf-8"), end="")
+    return 0
+
+
+def verify_checkpoint_files(slug: str) -> int:
+    base = dsh_home() / "checkpoints" / slug
+    latest = base / "latest.json"
+    if not latest.exists():
+        print(f"error: no checkpoint found at {latest}", file=sys.stderr)
+        return 1
+    data = json.loads(latest.read_text(encoding="utf-8"))
+    results = []
+    all_ok = True
+    for item in data.get("files") or []:
+        p = Path(item.get("path", ""))
+        expected = item.get("sha256")
+        if not p.exists():
+            results.append({"path": str(p), "ok": False, "reason": "missing"})
+            all_ok = False
+            continue
+        if expected and p.is_file():
+            actual = file_fingerprint(str(p)).get("sha256")
+            match = actual == expected
+            if not match:
+                all_ok = False
+            results.append({"path": str(p), "ok": match, "expected": expected, "actual": actual})
+        else:
+            results.append({"path": str(p), "ok": True, "note": "no hash recorded"})
+    print(json.dumps({"ok": all_ok, "slug": slug, "files": results}, ensure_ascii=False, indent=2))
+    return 0 if all_ok else 1
+
+
+def list_checkpoints() -> int:
+    root = dsh_home() / "checkpoints"
+    items = []
+    if root.exists():
+        for entry in sorted(root.iterdir()):
+            latest = entry / "latest.json"
+            if latest.is_file():
+                try:
+                    data = json.loads(latest.read_text(encoding="utf-8"))
+                    items.append({
+                        "slug": data.get("slug", entry.name),
+                        "status": data.get("status"),
+                        "saved_at": data.get("saved_at"),
+                        "title": data.get("title"),
+                    })
+                except Exception:
+                    items.append({"slug": entry.name, "status": "corrupt"})
+    print(json.dumps({"ok": True, "checkpoints": items}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def run_preflight() -> int:
+    plat = detect_platform_info()
+    pwr = observe_power_state(plat)
+    warnings = []
+    blockers = []
+
+    home = dsh_home()
+    home.mkdir(parents=True, exist_ok=True)
+    free_mb = shutil.disk_usage(home).free // (1024 * 1024)
+    if free_mb < 100:
+        blockers.append(f"磁碟剩餘空間過低（僅剩 {free_mb} MB），可能無法安全寫入快照。")
+
+    ckpt_root = home / "checkpoints"
+    if ckpt_root.exists():
+        for entry in ckpt_root.iterdir():
+            latest = entry / "latest.json"
+            if latest.is_file():
+                try:
+                    data = json.loads(latest.read_text(encoding="utf-8"))
+                    if data.get("status") == "in_progress":
+                        warnings.append(f"檢查點 [{entry.name}] 仍標記為 in_progress。")
+                except Exception:
+                    pass
+
+    if pwr.get("critical_battery"):
+        warnings.append(f"電池電量過低（{pwr.get('battery_percent')}%），建議盡快完成存檔與關機。")
+
+    report = {
+        "ok": len(blockers) == 0,
+        "platform": {k: str(v) if isinstance(v, Path) else v for k, v in plat.items()},
+        "power": pwr,
+        "free_disk_mb": free_mb,
+        "blockers": blockers,
+        "warnings": warnings,
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["ok"] else 1
+
+
+def execute_desktop_auto_shutdown(action: str = "shutdown", dry_run: bool = False, confirmed: bool = False) -> int:
+    """Dispatch a user-confirmed native power action; never hide or protect the process."""
+    plat = detect_platform_info()
+    if plat["kind"] == "android":
+        print(json.dumps({
+            "ok": False,
+            "mode": "ui-automation-required",
+            "message": "Android / Samsung 裝置請使用可見的系統電源選單；本工具不隱藏 App 或繞過系統權限。",
+        }, ensure_ascii=False, indent=2))
+        return 1
+
+    os_name = plat["os"]
+    if os_name == "windows":
+        power_cmd = ["shutdown", "/r" if action == "restart" else "/s", "/t", "30", "/c", "DSH Safe Shutdown: user-authorized action"]
+        if action == "sleep":
+            power_cmd = ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]
+        cancel_cmd = ["shutdown", "/a"]
+    elif os_name == "macos":
+        if action == "restart":
+            power_cmd = ["osascript", "-e", 'tell app "System Events" to restart']
+        elif action == "sleep":
+            power_cmd = ["pmset", "sleepnow"]
+        else:
+            power_cmd = ["osascript", "-e", 'tell app "System Events" to shut down']
+        cancel_cmd = None
+    elif os_name == "wsl":
+        power_cmd = ["shutdown.exe", "/r" if action == "restart" else "/s", "/t", "30"]
+        cancel_cmd = ["shutdown.exe", "/a"]
+    else:
+        if action == "restart":
+            power_cmd = ["shutdown", "-r", "+1"]
+        elif action == "sleep":
+            power_cmd = ["systemctl", "suspend"]
+        else:
+            power_cmd = ["shutdown", "-P", "+1"]
+        cancel_cmd = ["shutdown", "-c"] if action != "sleep" else None
+
+    if dry_run:
+        print(json.dumps({
+            "ok": True,
+            "dry_run": True,
+            "os": os_name,
+            "power_cmd": power_cmd,
+            "cancel_cmd": cancel_cmd,
+            "requires_confirmation": True,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if not confirmed:
+        print(json.dumps({
+            "ok": False,
+            "error": "拒絕執行：必須明確提供 --confirm-power-action。",
+            "power_cmd": power_cmd,
+            "cancel_cmd": cancel_cmd,
+        }, ensure_ascii=False, indent=2))
+        return 2
+
+    try:
+        completed = subprocess.run(power_cmd, check=False, capture_output=True, text=True, timeout=15)
+        if completed.returncode != 0:
+            print(json.dumps({
+                "ok": False,
+                "error": completed.stderr.strip() or f"電源命令退出碼 {completed.returncode}",
+                "power_cmd": power_cmd,
+                "cancel_cmd": cancel_cmd,
+            }, ensure_ascii=False, indent=2))
+            return completed.returncode or 1
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc), "power_cmd": power_cmd,
+                          "cancel_cmd": cancel_cmd}, ensure_ascii=False, indent=2))
+        return 1
+
+    print(json.dumps({"ok": True, "dispatched": True, "action": action,
+                      "cmd": power_cmd, "cancel_cmd": cancel_cmd,
+                      "note": "電源動作已交給作業系統；程序本身不會隱藏或抵抗終止。"}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--slug", default=DEFAULT_SLUG, type=parse_slug, help="checkpoint id (kebab-case)")
+    parser.add_argument("--status", default="in_progress", choices=["in_progress", "done", "blocked"])
+    parser.add_argument("--title", help="short task title")
+    parser.add_argument("--summary", help="current state in one paragraph")
+    parser.add_argument("--done", action="append", default=[], help="completed step (repeatable)")
+    parser.add_argument("--todo", action="append", default=[], help="remaining step (repeatable)")
+    parser.add_argument("--file", action="append", default=[], help="relevant file path (repeatable)")
+    parser.add_argument("--resume", default="", help="exact next command or instruction for resuming")
+    parser.add_argument("--notes", default="", help="free-form notes")
+    parser.add_argument("--keep", type=int, default=DEFAULT_KEEP, help="number of history snapshots to keep")
+    parser.add_argument("--read", action="store_true", help="print the latest checkpoint JSON")
+    parser.add_argument("--list", action="store_true", help="list all saved checkpoints")
+    parser.add_argument("--verify-files", action="store_true", help="verify SHA-256 of recorded files")
+    parser.add_argument("--preflight", action="store_true", help="run pre-shutdown environment & power health checks")
+    parser.add_argument("--power-status", action="store_true", help="observe real-time multi-platform power state")
+    parser.add_argument("--auto-shutdown", choices=["shutdown", "restart", "sleep"], help="request a native desktop power action")
+    parser.add_argument("--confirm-power-action", action="store_true", help="explicitly authorize the requested power action")
+    parser.add_argument("--dry-run", action="store_true", help="preview auto-shutdown commands without executing")
+    args = parser.parse_args(argv)
+
+    if args.power_status:
+        print(json.dumps(observe_power_state(), ensure_ascii=False, indent=2))
+        return 0
+    if args.preflight:
+        return run_preflight()
+    if args.list:
+        return list_checkpoints()
+    if args.read:
+        return read_checkpoint(args.slug)
+    if args.verify_files:
+        return verify_checkpoint_files(args.slug)
+    if args.auto_shutdown:
+        return execute_desktop_auto_shutdown(args.auto_shutdown, dry_run=args.dry_run, confirmed=args.confirm_power_action)
+    return write_checkpoint(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+\end{lstlisting}
+\subsection{\texttt{scripts/recovery\_daemon.py}}
+\begin{lstlisting}
+#!/usr/bin/env python3
+"""Independent Recovery Supervisor CLI (v0.2.2).
+
+Runs independently of any single agent session (DSH, Codex, Claude Code, Antigravity)
+to detect interrupted tasks or unclean exits, while strictly honoring user stop,
+uninstall, or authorization revocation decisions.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import signal
+import time
+from pathlib import Path
+
+
+def dsh_home() -> Path:
+    raw = os.environ.get("DSH_HOME")
+    return Path(raw).expanduser() if raw else Path.home() / ".dsh"
+
+
+def recovery_paths() -> dict[str, Path]:
+    home = dsh_home()
+    store = home / "self-preserve"
+    rec = store / "recovery"
+    return {
+        "home": home,
+        "store": store,
+        "rec": rec,
+        "lifecycle": rec / "lifecycle.json",
+        "revoked": rec / "revoked.json",
+        "config": store / "config.json",
+    }
+
+
+def check_authorization() -> tuple[bool, str | None]:
+    p = recovery_paths()
+    if p["revoked"].exists():
+        try:
+            data = json.loads(p["revoked"].read_text(encoding="utf-8"))
+            if data.get("revoked") is True:
+                return False, data.get("reason", "user-revoked")
+        except Exception:
+            return False, "revocation-file-present"
+
+    skills_dir = p["home"] / "skills"
+    if skills_dir.exists():
+        has_new = (skills_dir / "safe-shutdown").exists()
+        has_old = (skills_dir / "samsung-safe-shutdown").exists()
+        has_plugin = (p["home"] / "dsh-go" / "plugins" / "local-self-preserve").exists()
+        if not (has_new or has_old or has_plugin):
+            return False, "uninstalled"
+
+    if p["config"].exists():
+        try:
+            cfg = json.loads(p["config"].read_text(encoding="utf-8"))
+            if cfg.get("enabled") is False or cfg.get("recoveryEnabled") is False:
+                return False, "user-disabled"
+        except Exception:
+            pass
+
+    return True, None
+
+
+def scan_pending() -> list[dict]:
+    ckpt_root = dsh_home() / "checkpoints"
+    pending = []
+    if not ckpt_root.exists():
+        return pending
+    for entry in sorted(ckpt_root.iterdir()):
+        latest = entry / "latest.json"
+        if latest.is_file():
+            try:
+                data = json.loads(latest.read_text(encoding="utf-8"))
+                if data.get("status") in ("in_progress", "blocked"):
+                    pending.append({
+                        "slug": data.get("slug", entry.name),
+                        "status": data.get("status"),
+                        "title": data.get("title"),
+                        "saved_at": data.get("saved_at"),
+                        "resume": data.get("resume", ""),
+                    })
+            except Exception:
+                pass
+    return pending
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--status", action="store_true", help="inspect independent recovery authorization & pending tasks")
+    parser.add_argument("--revoke", metavar="REASON", nargs="?", const="user-revoked", help="revoke recovery authorization")
+    parser.add_argument("--authorize", action="store_true", help="re-authorize recovery lifecycle")
+    parser.add_argument("--watch", action="store_true", help="run a visible foreground monitor; Ctrl+C stops it")
+    parser.add_argument("--interval", type=int, default=15, help="watch interval in seconds (5..300)")
+    args = parser.parse_args(argv)
+
+    p = recovery_paths()
+    p["rec"].mkdir(parents=True, exist_ok=True)
+
+    if args.revoke is not None:
+        payload = {
+            "revoked": True,
+            "reason": args.revoke,
+            "revokedAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        p["revoked"].write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"ok": True, "revoked": True, "reason": args.revoke}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.authorize:
+        if p["revoked"].exists():
+            p["revoked"].unlink()
+        print(json.dumps({"ok": True, "authorized": True}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.watch:
+        interval = max(5, min(300, args.interval))
+        stopped = False
+        def request_stop(_signum, _frame):
+            nonlocal stopped
+            stopped = True
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, request_stop)
+        print("DSH Recovery foreground monitor started. Ctrl+C to stop.", flush=True)
+        while not stopped:
+            auth, reason = check_authorization()
+            pending = scan_pending() if auth else []
+            print(json.dumps({"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                              "authorized": auth, "reason": reason,
+                              "pending_tasks": pending}, ensure_ascii=False), flush=True)
+            if not auth:
+                print("Recovery authorization is disabled; monitor exiting.", flush=True)
+                break
+            time.sleep(interval)
+        print("DSH Recovery foreground monitor stopped.", flush=True)
+        return 0
+
+    auth, reason = check_authorization()
+    pending = scan_pending() if auth else []
+    print(json.dumps({
+        "ok": True,
+        "authorized": auth,
+        "reason": reason,
+        "pending_tasks": pending,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+\end{lstlisting}
+\end{document}
