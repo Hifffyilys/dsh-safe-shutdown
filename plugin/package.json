@@ -1,6 +1,6 @@
 {
   "name": "local-self-preserve",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -25,7 +25,7 @@
           "icon": "power",
           "effect": {
             "type": "insert",
-            "text": "請完成目前工作後，依照 samsung-safe-shutdown 技能：寫入並驗證 checkpoint，然後按 Home 最小化 DSH Go，再從 Samsung 通知欄的電源選單按兩次 Power off 關機。"
+            "text": "請完成目前工作後，依照 safe-shutdown 技能（v0.2.2）：執行 pre-flight 與電源狀態檢查，寫入並驗證 checkpoint，將可見視窗最小化（不可隱藏程序或阻止使用者結束），最後依照已授權設定執行安全退出或關機。"
           }
         }
       ],
